@@ -1,0 +1,77 @@
+# brewless-backup
+
+Backups of an application's databases, buckets and configuration into buckets **you** own, encrypted with keys **you** hold. The same binary restores without Brewless.
+
+`brewless-backup` is the runner behind [Brewless](https://brewless.eu) Backup & Disaster Recovery. It runs as a Scaleway Serverless Job in the customer's own account, and calls pinned, unmodified [restic](https://restic.net) and [rclone](https://rclone.org) binaries plus the PostgreSQL and MariaDB client tools. A repository it writes is a standard restic repository (format 2). You can read it with plain `restic`, or with `brewless-backup recover`, which needs nothing from Brewless.
+
+- Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)); restic (BSD-2) and rclone (MIT) ship unchanged, with their licences in [licenses/](licenses/).
+- Image: `ghcr.io/brewless/brewless-backup:<semver>`, signed with cosign (keyless), with an SBOM and SLSA provenance. Binaries for Linux and macOS (amd64, arm64) are on the [releases](https://github.com/brewless/backup/releases) page.
+- The interface between this runner and the Brewless control plane is the **contract** in [`contract/`](contract/). This repository holds a copy; the source of truth lives in `brewless/app` (see [contract/README.md](contract/README.md)).
+
+## What it does
+
+| Command | What happens |
+| --- | --- |
+| `backup` | Reads `plan.json` from the state bucket. Backs up every database, then every bucket, then the configuration, into the primary repository. Checks the new snapshots. Applies `forget` only when everything succeeded. Fills the secondaries with `restic copy`, writes the Recovery Kit to every destination, and reports. On the first run it makes the runner key and stores it in Secret Manager. |
+| `maintain` | Weekly: `prune` per destination, then `check` (all data on the plan's monthly day, a subset otherwise). Never in the same run as a backup. |
+| `run restore\|dump\|test-destination\|recovery-key\|remove-key --request ID` | One-off work the control plane asks for through a request file in the state bucket. |
+| `run selftest`, `selftest --offline` | Checks the tools, FUSE and the destinations. |
+| `recover` | The offline recovery tool: `recover --kit recovery.json snapshots\|database\|bucket\|config\|check`. |
+
+Exit codes: 0 success, 2 partial, 3 failed, 4 refused (overlap guard, wrong environment, a version too new, an expired request), 5 configuration error.
+
+### Databases
+
+- **Native export** (Serverless SQL, Managed Database). The provider's newest backup is downloaded as a stream and converted with `pg_restore -f -` to plain SQL, which goes straight into `restic backup --stdin-from-command`. Nothing is written to disk and the database is not woken. If the newest native backup is older than 26 hours, the runner falls back to a direct dump and says so in the report.
+- **Direct dump**: `pg_dump -Fp` (PostgreSQL 15–18, client 18) or `mariadb-dump --single-transaction --routines --triggers --events`. Serverless SQL signs in through IAM. A Managed Database uses a read-only `brewless_backup` user whose `{"user","password"}` is mounted at `/secrets/db/<item ULID>`.
+- Every dump gets `db/<name>.meta.json` beside it, in a second snapshot: version, extensions, encoding, schemas, roles and grants (never passwords), and row estimates.
+- Plain SQL deduplicates: restic compresses (zstd) and stores only the chunks that changed.
+
+### Buckets
+
+A read-only `rclone mount` with `--use-server-modtime` (and a one-minute directory cache, which keeps the mount under 1 GB at a million objects), and `restic backup --ignore-inode --ignore-ctime`. Unchanged objects are only listed; new and changed ones are read. S3 metadata (content type, cache control, disposition, encoding, checksums, `x-amz-meta-*`) goes into `manifest/<bucket>.jsonl` in the same snapshot. The manifest is incremental: only objects whose size, last-modified time or ETag changed get a HEAD request. Exclusions per prefix (`cache/`), name pattern (`*.tmp`) or path pattern (`logs/**/*.gz`). Big buckets can be split into one snapshot per top-level prefix (`shard: prefix`).
+
+The mount needs FUSE: `/dev/fuse` and `CAP_SYS_ADMIN` (the image runs as an unprivileged user and uses the setuid `fusermount3`).
+
+### Configuration
+
+`env-snapshot.json` (brewless.yml, release, DNS and CDN records, as written by the control plane) and, unless the plan says `"secrets": false`, the environment's dotenv, read from Secret Manager in the customer's account. Both go into the `config/` snapshot.
+
+### Safety rules
+
+1. `forget` runs only in a backup in which every item succeeded and the new snapshots passed `check`, and only on the destination where that held.
+2. `--keep-last` is never below 3, and pinned snapshots (`pinned` tag) are always kept. `forget` runs per item and part with `--group-by ''`.
+3. `prune` runs only in `maintain`.
+4. On buckets with Object Lock, deletions become delete markers. The runner never asks for a governance bypass.
+5. A secondary is only filled from a primary that passed `check`.
+
+### Secrets
+
+Nothing secret goes into an argument, a file on disk or a report. restic, rclone and the database tools get their credentials through environment variables set per call. Every log line, tool output and error message passes a scrubber that removes known secret values and anything shaped like a key, a password, a DSN with a password, a signed URL or a dotenv value. The integration and unit tests feed known secrets through every path and check that none comes out.
+
+## Recovering without Brewless
+
+Every destination holds `RECOVERY.md` and `recovery.json` at its root. With those, an access key for the bucket and your **recovery key**:
+
+```sh
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
+brewless-backup recover --kit recovery.json snapshots
+brewless-backup recover --kit recovery.json database app-db --output app-db.sql
+brewless-backup recover --kit recovery.json bucket app-files --to s3://new-bucket/ --to-endpoint https://s3.nl-ams.scw.cloud --to-region nl-ams
+brewless-backup recover --kit recovery.json config --target-dir ./config
+```
+
+`RECOVERY.md` gives the same steps with plain `restic` and `rclone`. Repository layout and versions are in [docs/layout.md](docs/layout.md).
+
+## Development
+
+```sh
+go test ./...                       # unit tests, including the contract schemas
+scripts/it.sh                       # integration: MinIO (Object Lock), PostgreSQL 15–18 + pgvector, MariaDB 11
+CONTAINER=podman scripts/it.sh -run TestEndToEnd
+BB_IT_MEASURE=1 scripts/it.sh -run TestMeasure   # dump format and object-count measurements
+scripts/build.sh dist 0.0.0-dev $(git rev-parse HEAD)   # reproducible binaries
+docker build -t brewless-backup:dev . && scripts/image-check.sh brewless-backup:dev
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
