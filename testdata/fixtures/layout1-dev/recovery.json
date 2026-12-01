@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "layout": 1,
+  "written_at": "2026-12-01T17:16:46Z",
+  "runner": "dev",
+  "organisation": "it",
+  "application": "app",
+  "environment": "0gq6qe6sma5xw0pd9kmrgqgnpg",
+  "environment_slug": "production",
+  "repositories": [
+    {
+      "destination": "0pgy047s7zzk9zkyqtz6ttdr34",
+      "role": "primary",
+      "kind": "s3",
+      "endpoint": "http://bbit-minio:9000",
+      "region": "fr-par",
+      "bucket": "dest-07b511fd",
+      "prefix": "repo",
+      "path_style": true,
+      "repository_id": "44e66a9ac318fd56313c07032ea75f9ba7833cd82c600d7a3a609c56b1c9cbe3",
+      "format": 2,
+      "immutable": null
+    }
+  ],
+  "points": [
+    {
+      "run_id": "81466aa4-d53f-41ac-b497-f3ea7efd5863",
+      "at": "2026-12-01T17:16:36Z",
+      "pinned": false,
+      "git_sha": "40f13e10683f",
+      "snapshots": [
+        {
+          "item": "0gq6qe6sma5xw0pd9kmrgqgnpg",
+          "kind": "config",
+          "name": "configuration",
+          "id": "6065c362b307d0106bfa951ee560c7f9f44b707e64509cdb80a6f5b285f9f6a5"
+        },
+        {
+          "item": "0wge3dy4dj513ppd45ej1xebnm",
+          "kind": "bucket",
+          "name": "fixture-9901c0",
+          "id": "c1d89447fecef62a53712fa9628f71347465d3c1e7c079d1de226663746d1f59"
+        },
+        {
+          "item": "007evbctfagchqby7c40ntxj5a",
+          "kind": "database",
+          "name": "fixture-db",
+          "id": "f3780fad1a9851b6353f55c378b6f62224f44996ebd142f329aff90ab474b3cc",
+          "part": "data"
+        },
+        {
+          "item": "007evbctfagchqby7c40ntxj5a",
+          "kind": "database",
+          "name": "fixture-db",
+          "id": "1b1dc474823e1a9abaf9615ab8e5af20972a0f01cbef4769a3a824c3bf7f77fd",
+          "part": "meta"
+        }
+      ]
+    }
+  ],
+  "databases": [
+    {
+      "name": "fixture-db",
+      "engine": "postgresql",
+      "server_version": "15.20",
+      "extensions": [
+        {
+          "name": "plpgsql",
+          "version": "1.0"
+        },
+        {
+          "name": "vector",
+          "version": "0.8.7"
+        }
+      ],
+      "encoding": "UTF8",
+      "bytes": 8060263,
+      "path": "db/fixture-db.sql"
+    }
+  ],
+  "buckets": [
+    {
+      "name": "fixture-9901c0",
+      "region": "fr-par",
+      "manifest": "manifest/fixture-9901c0.jsonl",
+      "path": "buckets/fixture-9901c0/",
+      "sharded": false
+    }
+  ],
+  "configuration": {
+    "manifest_hash": "sha256:abababababababababababababababababababababababababababababababab",
+    "secrets_included": false,
+    "git_sha": "40f13e10683f",
+    "image": "rg.fr-par.scw.cloud/x/app@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  },
+  "not_included": [],
+  "tools": {
+    "mariadb-dump": "11.8.9",
+    "pg_dump": "18.7",
+    "pg_restore": "18.7",
+    "rclone": "1.76.0",
+    "restic": "0.20.0"
+  }
+}

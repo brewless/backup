@@ -1,0 +1,14 @@
+{
+  "release": "layout1-dev",
+  "layout": 1,
+  "database": "fixture-db",
+  "bucket": "fixture-9901c0",
+  "files": {
+    "b/buckets/fixture-9901c0/a.txt": "8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8",
+    "b/buckets/fixture-9901c0/deep/x/y/c.json": "caba9cb06ac77da7781b8bbd7e0700c58ea69bc7d8b12f0b6695a2af6ee6a6b3",
+    "b/buckets/fixture-9901c0/img/b.bin": "8c3553a5ca91f271cbabdc25840ecdbb741e9cb537b76284b6e33bee140607ef",
+    "b/manifest/fixture-9901c0.jsonl": "b20ac5e1a514c712feb80900534df670b75f3db85d9b31b7a46330ddebceb5af",
+    "cfg/config/env-snapshot.json": "1d29153892b636f90b00552985ba7701c1a6f004c643aaeca6e3f9612608d068",
+    "db.sql": "eca6eff5179642dc83dc6843ea29d477f51da7dba741e5bba4ab9bf4f9c3403d"
+  }
+}
