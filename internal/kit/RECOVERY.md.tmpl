@@ -1,0 +1,120 @@
+# Recovery Kit: {{.R.Application}} / {{.R.EnvironmentSlug}}
+
+Written by brewless-backup {{.R.Runner}} on {{date .R.WrittenAt}}. Layout version {{.R.Layout}}.
+
+This file and `recovery.json` next to it describe the backups of this environment. Neither holds a key or a password. You restore with:
+
+- the **recovery key** you saved when backups were switched on (Brewless never stored it), and
+- an access key that can read this bucket.
+
+Nothing here needs Brewless. The backups are standard [restic](https://restic.net) repositories (format {{.Here.Format}}), so plain `restic` and `rclone` work as well as `brewless-backup recover`.
+
+## Where the backups are
+
+| Role | Provider | Endpoint | Bucket | Prefix | Repository id | Immutable |
+| --- | --- | --- | --- | --- | --- | --- |
+{{- range .R.Repositories}}
+| {{.Role}} | {{.Kind}} | {{.Endpoint}} | {{.Bucket}} | {{.Prefix}} | `{{.RepositoryID}}` | {{if .Immutable}}{{deref .Immutable}}{{else}}no{{end}} |
+{{- end}}
+
+You are reading the copy at **{{.Here.Bucket}}** ({{.Here.Role}}). If this destination is gone, use another row.
+
+## What is in a backup
+
+Every run makes a **recovery point**: a set of snapshots that share the tag `run:<run id>`.
+
+{{- if .R.Databases}}
+
+Databases (plain SQL, `db/<name>.sql`, with `db/<name>.meta.json` beside it in a second snapshot):
+{{range .R.Databases}}
+- **{{.Name}}**: {{.Engine}} {{.ServerVersion}}{{if .Extensions}}, extensions:{{range .Extensions}} {{.Name}}{{if .Version}} {{deref .Version}}{{end}}{{end}}{{end}}
+{{- end}}
+{{- end}}
+
+{{- if .R.Buckets}}
+
+Buckets (the objects as files under `buckets/<name>/`, their metadata in `manifest/<name>.jsonl`):
+{{range .R.Buckets}}
+- **{{.Name}}** ({{.Region}}){{if .Sharded}}, one snapshot per top-level prefix (tag `shard:<prefix>`){{end}}
+{{- end}}
+{{- end}}
+
+Configuration: `config/env-snapshot.json` (brewless.yml, release, DNS and CDN records){{if .R.Configuration.SecretsIncluded}} and `config/env.dotenv` (the environment variables, values included){{end}}.
+{{- if .R.NotIncluded}}
+
+Not in the backup:
+{{range .R.NotIncluded}}
+- {{.Name}} ({{.Reason}})
+{{- end}}
+{{- end}}
+
+The newest recovery points when this kit was written:
+
+| Run | Time | Pinned |
+| --- | --- | --- |
+{{- range first 10 .R.Points}}
+| `run:{{.RunID}}` | {{date .At}} | {{if .Pinned}}yes{{else}}no{{end}} |
+{{- end}}
+
+`restic snapshots` always shows the current list.
+
+## 1. Get the tools
+
+- `brewless-backup` from https://github.com/brewless/backup/releases (Linux and macOS, amd64 and arm64; verify with `cosign verify-blob`, see the release notes), or the image `ghcr.io/brewless/brewless-backup`.
+- Or plain restic {{index .R.Tools "restic"}} or newer (https://github.com/restic/restic/releases) and rclone {{index .R.Tools "rclone"}} or newer (https://rclone.org/downloads/), plus PostgreSQL client tools (`psql`){{if index .R.Tools "mariadb-dump"}} and the MariaDB client{{end}}.
+
+## 2. Open the repository
+
+```sh
+export AWS_ACCESS_KEY_ID=<access key that can read {{.Here.Bucket}}>
+export AWS_SECRET_ACCESS_KEY=<its secret key>
+export RESTIC_REPOSITORY={{repo .Here}}
+export RESTIC_PASSWORD=<your recovery key>
+restic -o s3.bucket-lookup={{lookup .Here}} -o s3.region={{.Here.Region}} snapshots
+```
+
+With the runner instead: `brewless-backup recover --kit recovery.json --destination {{.Here.Destination}} snapshots` asks for the keys.
+
+## 3. Restore a database
+
+```sh
+# the newest dump of <name>; use a snapshot id from `restic snapshots --tag part:data` for an older one
+restic dump latest /db/<name>.sql --tag part:data > <name>.sql
+restic dump latest /db/<name>.meta.json --tag part:meta > <name>.meta.json
+createdb <new database>
+# create the extensions listed in <name>.meta.json first, then:
+psql --set ON_ERROR_STOP=1 -d <new database> -f <name>.sql
+```
+
+Loading into PostgreSQL 15 or 16 a dump made by pg_dump 17 or newer: remove the line `SET transaction_timeout = 0;` at the top first (`sed -i '/^SET transaction_timeout/d' <name>.sql`); `brewless-backup recover database --psql` does this for you. Roles and their grants are listed in the meta file; create those users yourself (no passwords are stored). For MySQL/MariaDB use `mariadb <new database> < <name>.sql`.
+
+## 4. Restore a bucket
+
+```sh
+restic restore latest --tag kind:bucket --include /buckets/<name> --exclude-xattr '*' --target ./restore
+restic dump latest /manifest/<name>.jsonl > <name>.jsonl   # content types and other metadata
+rclone copy ./restore/buckets/<name> <remote>:<new bucket>
+```
+
+`brewless-backup recover bucket <name> --to s3://<new bucket>` does the copy with the metadata from the manifest in one step.
+
+## 5. Restore the configuration
+
+```sh
+restic restore latest --tag kind:config --exclude-xattr '*' --target ./config
+```
+
+`config/env-snapshot.json` holds brewless.yml (`manifest`), the release (git SHA {{if .R.Configuration.GitSHA}}{{deref .R.Configuration.GitSHA}}{{else}}unknown{{end}}, image {{if .R.Configuration.Image}}{{deref .R.Configuration.Image}}{{else}}unknown{{end}}) and the DNS and CDN records.{{if .R.Configuration.SecretsIncluded}} `config/env.dotenv` holds the environment variables; treat it as a secret.{{end}} Deploy the application from that git SHA with these values.
+
+## 6. Older versions on a locked bucket
+
+{{if .Here.Immutable}}This bucket has Object Lock ({{deref .Here.Immutable}}). Deleted repository files stay as earlier versions until the lock ends. To read the repository as it was at a moment, serve it through rclone:
+
+```sh
+rclone serve restic --s3-version-at "2026-12-01 03:00:00" <remote>:{{.Here.Bucket}}/{{.Here.Prefix}}
+```
+{{else}}This destination has no Object Lock; what was deleted is gone.{{end}}
+
+## If you lose the recovery key
+
+Without the recovery key and without the runner key (in your Scaleway Secret Manager, `brewless-backup-{{.R.Application}}-{{.R.EnvironmentSlug}}`), the backups cannot be read by anyone.

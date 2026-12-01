@@ -1,0 +1,212 @@
+// Package rclone runs the pinned rclone binary: remotes defined only through
+// environment variables, and the read-only mount of a source bucket.
+package rclone
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/brewless/backup/internal/logx"
+)
+
+// Bin is the rclone binary.
+var Bin = "rclone"
+
+// DirCacheTime is how long the mount keeps a directory listing. restic
+// reads each directory once, so a long cache only costs memory. Measured
+// at one million objects (T10): with 1h rclone passed 1.4 GB and was
+// killed in a 4 GB VM; with 1m it peaked at 945 MB and the run took the
+// same time. BL-388 §5.3 proposed 1h.
+var DirCacheTime = "1m"
+
+// Remote is an S3 remote defined in the environment (RCLONE_CONFIG_<NAME>_*),
+// so its keys are never written to a config file.
+type Remote struct {
+	Name      string // upper case letters and digits
+	Endpoint  string
+	Region    string
+	AccessKey string
+	SecretKey string
+	PathStyle bool
+	Provider  string // "Scaleway", "Minio", "Other"
+}
+
+// Env returns the remote's variables.
+func (r Remote) Env() []string {
+	p := "RCLONE_CONFIG_" + strings.ToUpper(r.Name) + "_"
+	provider := r.Provider
+	if provider == "" {
+		provider = "Other"
+	}
+	env := []string{
+		p + "TYPE=s3",
+		p + "PROVIDER=" + provider,
+		p + "ENV_AUTH=false",
+		p + "ACCESS_KEY_ID=" + r.AccessKey,
+		p + "SECRET_ACCESS_KEY=" + r.SecretKey,
+		p + "ENDPOINT=" + r.Endpoint,
+		p + "REGION=" + r.Region,
+		p + "NO_CHECK_BUCKET=true",
+	}
+	if r.PathStyle {
+		env = append(env, p+"FORCE_PATH_STYLE=true")
+	} else {
+		env = append(env, p+"FORCE_PATH_STYLE=false")
+	}
+	return env
+}
+
+// Path returns "<name>:<bucket>/<prefix>".
+func (r Remote) Path(bucket, prefix string) string {
+	p := strings.ToLower(r.Name) + ":" + bucket
+	if prefix = strings.Trim(prefix, "/"); prefix != "" {
+		p += "/" + prefix
+	}
+	return p
+}
+
+func baseEnv() []string {
+	keep := []string{"PATH", "HOME", "TMPDIR", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR", "TZ"}
+	var out []string
+	for _, k := range keep {
+		if v, ok := os.LookupEnv(k); ok {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
+// Mount is a running read-only mount.
+type Mount struct {
+	Dir  string
+	cmd  *exec.Cmd
+	log  interface{ Close() error }
+	done chan struct{}
+}
+
+// ErrNoFUSE means the mount cannot work here (no /dev/fuse or no permission).
+var ErrNoFUSE = errors.New("FUSE is not available: the bucket adapter needs /dev/fuse and CAP_SYS_ADMIN")
+
+// FUSEAvailable reports whether a FUSE mount can be attempted.
+func FUSEAvailable() error {
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("%w (not Linux)", ErrNoFUSE)
+	}
+	if _, err := os.Stat("/dev/fuse"); err != nil {
+		return ErrNoFUSE
+	}
+	if _, err := exec.LookPath("fusermount3"); err != nil {
+		if _, err2 := exec.LookPath("fusermount"); err2 != nil {
+			return fmt.Errorf("%w (no fusermount)", ErrNoFUSE)
+		}
+	}
+	return nil
+}
+
+// MountReadOnly mounts remote:bucket at dir, read-only, with S3's
+// LastModified as mtime, and waits until it is up. filters are rclone
+// filter flags (--exclude …).
+func MountReadOnly(ctx context.Context, r Remote, bucket, dir string, filters []string) (*Mount, error) {
+	if err := FUSEAvailable(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	args := []string{"mount", r.Path(bucket, ""), dir,
+		"--read-only", "--vfs-cache-mode", "off", "--use-server-modtime",
+		"--dir-cache-time", DirCacheTime, "--attr-timeout", DirCacheTime, "--no-checksum",
+		"--s3-no-head-object", "--log-level", "NOTICE", "--use-json-log"}
+	args = append(args, filters...)
+	cmd := exec.Command(Bin, args...)
+	cmd.Env = append(baseEnv(), r.Env()...)
+	tw := logx.Tool("rclone")
+	cmd.Stderr = tw
+	cmd.Stdout = tw
+	before, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	m := &Mount{Dir: dir, cmd: cmd, log: tw, done: make(chan struct{})}
+	exited := make(chan error, 1)
+	go func() { err := cmd.Wait(); close(m.done); exited <- err }()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-exited:
+			tw.Close()
+			return nil, fmt.Errorf("rclone mount exited: %w", err)
+		case <-ctx.Done():
+			m.Close()
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+		if mounted(dir, before) {
+			return m, nil
+		}
+	}
+	m.Close()
+	return nil, errors.New("rclone mount did not come up within 60 s")
+}
+
+func mounted(dir string, before os.FileInfo) bool {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			f := strings.Fields(line)
+			if len(f) > 4 && f[4] == dir {
+				return true
+			}
+		}
+		return false
+	}
+	now, err := os.Stat(dir)
+	return err == nil && !os.SameFile(before, now)
+}
+
+// Close unmounts.
+func (m *Mount) Close() error {
+	if m == nil || m.cmd == nil || m.cmd.Process == nil {
+		return nil
+	}
+	for _, bin := range []string{"fusermount3", "fusermount"} {
+		if _, err := exec.LookPath(bin); err == nil {
+			_ = exec.Command(bin, "-u", "-z", m.Dir).Run()
+			break
+		}
+	}
+	_ = m.cmd.Process.Signal(os.Interrupt)
+	select {
+	case <-m.done:
+	case <-time.After(10 * time.Second):
+		_ = m.cmd.Process.Kill()
+		<-m.done
+	}
+	if m.log != nil {
+		_ = m.log.Close()
+	}
+	return nil
+}
+
+// Version returns rclone's version ("1.76.0").
+func Version(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, Bin, "version").Output()
+	if err != nil {
+		return "", err
+	}
+	first := strings.SplitN(string(out), "\n", 2)[0]
+	f := strings.Fields(first)
+	if len(f) >= 2 {
+		return strings.TrimPrefix(f[1], "v"), nil
+	}
+	return "", errors.New("unexpected rclone version output")
+}

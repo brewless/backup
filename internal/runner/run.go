@@ -1,0 +1,783 @@
+package runner
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/brewless/backup/internal/bucket"
+	"github.com/brewless/backup/internal/contract"
+	"github.com/brewless/backup/internal/db"
+	"github.com/brewless/backup/internal/keys"
+	"github.com/brewless/backup/internal/rclone"
+	"github.com/brewless/backup/internal/restic"
+	"github.com/brewless/backup/internal/s3"
+	"github.com/brewless/backup/internal/scrub"
+)
+
+// RunRequest is `run <kind> --request <id>`: read and check the request,
+// do it, report, delete the request.
+func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
+	fin := contract.RunFinished{Command: "run", StartedAt: r.Started}
+	raw, err := r.Store.RequestRaw(ctx, requestID)
+	if err != nil {
+		fin.Status, fin.Error = contract.StatusFailed, cerr(contract.ErrPlan, fmt.Errorf("reading request %s: %w", requestID, err))
+		return r.Finish(ctx, fin, nil, nil)
+	}
+	req, err := contract.ParseRequest(raw, r.Env.Environment, kind)
+	if err != nil {
+		fin.Status, fin.Error = contract.StatusFailed, cerr(contract.ErrPlan, err)
+		return r.Finish(ctx, fin, nil, nil)
+	}
+	if req.ID != requestID {
+		fin.Status, fin.Error = contract.StatusFailed, &contract.Error{Code: contract.ErrPlan, Message: "request id does not match its file name"}
+		return r.Finish(ctx, fin, nil, nil)
+	}
+	if r.Now().After(req.ExpiresAt) {
+		_ = r.Store.DeleteRequest(ctx, requestID)
+		return r.refuseAfterBegin(ctx, &Refused{Reason: "expired_request", Err: fmt.Errorf("request %s expired at %s", requestID, req.ExpiresAt.Format(time.RFC3339))})
+	}
+	var extra []contract.Report
+	var status string
+	var runErr *contract.Error
+	switch kind {
+	case contract.RequestRestore:
+		rep := r.restore(ctx, req)
+		extra = append(extra, r.report(contract.EventRestoreFinished, rep))
+		status, runErr = rep.Status, rep.Error
+	case contract.RequestDump:
+		rep := r.dump(ctx, req)
+		extra = append(extra, r.report(contract.EventRestoreFinished, rep))
+		status, runErr = rep.Status, rep.Error
+	case contract.RequestTestDestination:
+		rep := r.testDestination(ctx, req.TestDestination.Destination)
+		extra = append(extra, r.report(contract.EventDestinationTested, rep))
+		status, runErr = okStatus(rep.OK), rep.Error
+	case contract.RequestRecoveryKey:
+		status, runErr = r.recoveryKey(ctx, req)
+	case contract.RequestRemoveKey:
+		rep := r.removeKey(ctx, req)
+		extra = append(extra, r.report(contract.EventKeyRemoved, rep))
+		status = contract.StatusSuccessful
+		if rep.Error != nil {
+			status, runErr = contract.StatusFailed, rep.Error
+			if len(rep.KeyIDs) > 0 {
+				status = contract.StatusPartial
+			}
+		}
+	}
+	if err := r.Store.DeleteRequest(ctx, requestID); err != nil {
+		r.log().Warn("could not delete the request file", "request", requestID, "error", err.Error())
+	}
+	fin.Status, fin.Error = status, runErr
+	return r.Finish(ctx, fin, extra, nil)
+}
+
+func okStatus(ok bool) string {
+	if ok {
+		return contract.StatusSuccessful
+	}
+	return contract.StatusFailed
+}
+
+// refuseAfterBegin ends a run that had already taken the guard.
+func (r *Runner) refuseAfterBegin(ctx context.Context, ref *Refused) int {
+	r.stopHeartbeat()
+	r.stmu.Lock()
+	r.status.Running = nil
+	r.stmu.Unlock()
+	r.writeStatus(ctx)
+	return r.ReportRefused(ctx, ref)
+}
+
+// ---- restore ----
+
+func (r *Runner) pointSnapshots(ctx context.Context, repo *restic.Repo, point, item string) ([]restic.Snapshot, error) {
+	run := strings.TrimPrefix(point, "run:")
+	snaps, err := repo.Snapshots(ctx, "run:"+run, "item:"+item)
+	if err != nil {
+		return nil, err
+	}
+	if len(snaps) == 0 {
+		return nil, fmt.Errorf("no snapshots of item %s in recovery point %s", item, point)
+	}
+	return snaps, nil
+}
+
+func find(snaps []restic.Snapshot, key, value string) *restic.Snapshot {
+	for i := range snaps {
+		if v, ok := snaps[i].Tag(key); ok && v == value {
+			return &snaps[i]
+		}
+	}
+	return nil
+}
+
+func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.RestoreFinished {
+	rq := req.Restore
+	out := contract.RestoreFinished{Request: req.ID, Status: contract.StatusFailed, Target: rq.Target}
+	fail := func(code string, err error) contract.RestoreFinished {
+		out.Error = cerr(code, err)
+		r.log().Error("restore failed", "error", out.Error.Message)
+		return out
+	}
+	d, ok := r.Plan.Destination(rq.Destination)
+	if !ok {
+		return fail(contract.ErrPlan, fmt.Errorf("destination %s is not in the plan", rq.Destination))
+	}
+	repo, err := r.Repo(d, r.Env.RepositoryPassword)
+	if err != nil {
+		return fail(contract.ErrConfig, err)
+	}
+	snaps, err := r.pointSnapshots(ctx, repo, rq.Point, rq.Item)
+	if err != nil {
+		return fail(classifyDest(err, contract.ErrPlan), err)
+	}
+	kind, _ := snaps[0].Tag("kind")
+	r.SetItem("restore " + rq.Target.Name)
+	switch kind {
+	case "database":
+		item, _ := r.Plan.Item(rq.Item)
+		return r.restoreDatabase(ctx, repo, snaps, item, req, out)
+	case "bucket":
+		return r.restoreBucket(ctx, repo, snaps, rq, out)
+	default:
+		return fail(contract.ErrPlan, fmt.Errorf("restoring a %s snapshot is done by the control plane from a download", kind))
+	}
+}
+
+func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps []restic.Snapshot, item contract.Item, req *contract.Request, out contract.RestoreFinished) contract.RestoreFinished {
+	rq := req.Restore
+	fail := func(code string, err error) contract.RestoreFinished {
+		out.Error = cerr(code, err)
+		r.log().Error("restore failed", "error", out.Error.Message)
+		return out
+	}
+	data := find(snaps, "part", "data")
+	if data == nil {
+		return fail(contract.ErrPlan, errors.New("the recovery point has no data snapshot for this database"))
+	}
+	name := nameOf(*data)
+	engine := item.Engine
+	var meta db.Meta
+	if m := find(snaps, "part", "meta"); m != nil {
+		var buf bytes.Buffer
+		if err := repo.Dump(ctx, m.ID, "/db/"+name+".meta.json", &buf, false); err == nil {
+			_ = jsonUnmarshal(buf.Bytes(), &meta)
+			if engine == "" {
+				engine = meta.Engine
+			}
+		}
+	}
+	if engine == "" {
+		engine = "postgresql"
+	}
+	t := rq.Target
+	id := t.ID
+	if id == "" {
+		id = t.ExternalID
+	}
+	region := t.Region
+	if region == "" {
+		region = item.Region
+	}
+	database := t.Database
+	if database == "" {
+		database = item.Database
+	}
+	creds := t.Credentials
+	if creds == "" && t.Kind == contract.KindServerlessDatabase {
+		creds = "iam"
+	}
+	conn, err := r.dbConn(ctx, id, t.Kind, region, t.ExternalID, creds, database, engine)
+	if err != nil {
+		code := contract.ErrSourceUnreachable
+		if errors.Is(err, errSecret) {
+			code = contract.ErrSecretMissing
+		}
+		return fail(code, err)
+	}
+	if rq.Overwrite {
+		// A fresh snapshot of the target before anything is written to it.
+		r.log().Info("overwrite: taking a snapshot of the target first", "target", t.Name)
+		tags := []string{"bb", "env:" + r.Env.Environment, "run:" + r.RunID, "item:" + rq.Item, "kind:database", "part:data", "pre-restore"}
+		var cmd []string
+		var env []string
+		if engine == "mysql" {
+			cmd, env = db.MariaDBDumpCommand(conn), db.MySQLEnv(conn)
+		} else {
+			cmd, env = db.PGDumpCommand(db.FormatPlain), db.PGEnv(conn)
+		}
+		if _, err := repo.BackupCommand(ctx, "db/"+t.Name+".pre-restore.sql", tags, env, cmd...); err != nil {
+			return fail(contract.ErrDumpFailed, fmt.Errorf("snapshot of the target before overwriting: %w", err))
+		}
+	}
+	targetMajor := 0
+	if engine == "postgresql" {
+		v, err := targetPGVersion(ctx, conn)
+		if err == nil {
+			targetMajor = majorOf(v)
+		}
+		if err == nil && meta.ServerVersion != "" && majorOf(v) < majorOf(meta.ServerVersion) {
+			r.log().Warn("the target's PostgreSQL is older than the source's", "target_version", v, "source_version", meta.ServerVersion)
+		}
+		for _, e := range meta.Extensions {
+			if _, err := runSQL(ctx, conn, `CREATE EXTENSION IF NOT EXISTS "`+strings.ReplaceAll(e.Name, `"`, `""`)+`"`); err != nil {
+				r.log().Warn("could not create an extension before the restore", "extension", e.Name, "error", err.Error())
+			}
+		}
+	}
+	// Stream the dump into the target.
+	var cmd *exec.Cmd
+	if engine == "mysql" {
+		cmd = exec.CommandContext(ctx, "mariadb", append(db.MySQLArgs(conn), conn.Database)...)
+		cmd.Env = append(restrictedEnv(), db.MySQLEnv(conn)...)
+	} else {
+		cmd = exec.CommandContext(ctx, "psql", "--no-psqlrc", "-X", "-q", "-v", "ON_ERROR_STOP=1")
+		cmd.Env = append(restrictedEnv(), db.PGEnv(conn)...)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return fail(contract.ErrInternal, err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.Stdout = io.Discard
+	if err := cmd.Start(); err != nil {
+		return fail(contract.ErrInternal, err)
+	}
+	cw := &counter{w: stdin}
+	fw := db.CompatWriter(cw, targetMajor)
+	dumpErr := repo.Dump(ctx, data.ID, "/"+restic.LayoutPath(data.Paths[0]), fw, false)
+	if dumpErr == nil {
+		dumpErr = db.Flush(fw)
+	}
+	stdin.Close()
+	waitErr := cmd.Wait()
+	if dumpErr != nil {
+		return fail(classifyDest(dumpErr, contract.ErrInternal), dumpErr)
+	}
+	if waitErr != nil {
+		return fail(contract.ErrDumpFailed, fmt.Errorf("loading into the target: %w: %s", waitErr, scrub.Default.String(lastLines(stderr.String(), 5))))
+	}
+	out.Bytes = cw.n
+	out.Objects = 1
+	out.Status = contract.StatusSuccessful
+	r.log().Info("database restored", "target", t.Name, "bytes", cw.n)
+	return out
+}
+
+func nameOf(s restic.Snapshot) string { return s.Name() }
+
+func restrictedEnv() []string {
+	var out []string
+	for _, k := range []string{"PATH", "HOME", "LANG", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if v, ok := os.LookupEnv(k); ok {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
+func runSQL(ctx context.Context, c db.Conn, q string) (string, error) {
+	cmd := exec.CommandContext(ctx, "psql", "--no-psqlrc", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-c", q)
+	cmd.Env = append(restrictedEnv(), db.PGEnv(c)...)
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%w: %s", err, scrub.Default.String(strings.TrimSpace(e.String())))
+	}
+	return strings.TrimSpace(o.String()), nil
+}
+
+func targetPGVersion(ctx context.Context, c db.Conn) (string, error) {
+	return runSQL(ctx, c, "show server_version")
+}
+
+func majorOf(v string) int {
+	n := 0
+	for _, ch := range v {
+		if ch < '0' || ch > '9' {
+			break
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, " | ")
+}
+
+type counter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// restoreBucket streams the objects of the point to the target bucket, one
+// PUT (or multipart upload) per object with the metadata from the manifest.
+// Nothing is written to local disk.
+func (r *Runner) restoreBucket(ctx context.Context, repo *restic.Repo, snaps []restic.Snapshot, rq *contract.RestoreRequest, out contract.RestoreFinished) contract.RestoreFinished {
+	t := rq.Target
+	region := t.Region
+	if region == "" {
+		if it, ok := r.Plan.Item(rq.Item); ok {
+			region = it.Region
+		}
+	}
+	dst := r.SourceS3(region)
+	objects, n, code, err := StreamBucketRestore(ctx, repo, snaps, dst, t.Name, t.Prefix, rq.Paths, false)
+	out.Objects, out.Bytes = objects, n
+	if err != nil {
+		out.Error = cerr(code, err)
+		r.log().Error("restore failed", "error", out.Error.Message)
+		return out
+	}
+	out.Status = contract.StatusSuccessful
+	r.log().Info("bucket restored", "target", t.Name, "objects", out.Objects, "bytes", out.Bytes)
+	return out
+}
+
+// StreamBucketRestore writes the objects of a bucket's snapshots (one, or
+// the shards of a sharded bucket) to dst, with the manifest's metadata.
+// paths limits it to keys or prefixes. It returns objects, bytes, and on
+// failure a contract error code.
+func StreamBucketRestore(ctx context.Context, repo *restic.Repo, snaps []restic.Snapshot, dst *s3.Client, targetBucket, targetPrefix string, paths []string, bunny bool) (int64, int64, string, error) {
+	var objects, total int64
+	name := ""
+	for _, s := range snaps {
+		if n := nameOf(s); n != "" {
+			name = n
+			break
+		}
+	}
+	// The manifest is in the unsharded snapshot or the root shard.
+	manifest := map[string]bucket.Line{}
+	for _, s := range snaps {
+		sh, sharded := s.Tag("shard")
+		if sharded && sh != bucket.RootShard {
+			continue
+		}
+		var buf bytes.Buffer
+		if err := repo.Dump(ctx, s.ID, "/manifest/"+name+".jsonl", &buf, false); err == nil {
+			if m, err := bucket.ReadManifest(&buf); err == nil {
+				manifest = m
+			}
+		}
+	}
+	prefix := strings.TrimPrefix(targetPrefix, "/")
+	want := func(key string) bool {
+		if len(paths) == 0 {
+			return true
+		}
+		for _, p := range paths {
+			p = strings.TrimPrefix(p, "/")
+			if key == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(key, p)) || strings.HasPrefix(key, p+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range snaps {
+		pr, pw := io.Pipe()
+		errc := make(chan error, 1)
+		go func(id string) {
+			err := repo.Dump(ctx, id, "/buckets/"+name, pw, true)
+			pw.CloseWithError(err)
+			errc <- err
+		}(s.ID)
+		tr := tar.NewReader(bufio.NewReaderSize(pr, 1<<20))
+		for {
+			h, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				_ = pr.CloseWithError(err)
+				<-errc //nolint:errcheck // the copy error above is the one reported
+				return objects, total, classifyDest(err, contract.ErrInternal), fmt.Errorf("reading the snapshot: %w", err)
+			}
+			if h.Typeflag != tar.TypeReg {
+				continue
+			}
+			key := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+			key = strings.TrimPrefix(key, "buckets/"+name+"/")
+			if !want(key) {
+				continue
+			}
+			opts := &s3.PutOptions{}
+			if l, ok := manifest[key]; ok {
+				opts.Headers = l.PutHeaders(bunny)
+			}
+			n, err := dst.Upload(ctx, targetBucket, prefix+key, tr, h.Size, opts)
+			if err != nil {
+				_ = pr.CloseWithError(err)
+				<-errc //nolint:errcheck // the copy error above is the one reported
+				code := contract.ErrDestinationUnreachable
+				if s3.IsDenied(err) {
+					code = contract.ErrDestinationDenied
+				}
+				return objects, total, code, fmt.Errorf("writing to the target bucket: %w", err)
+			}
+			objects++
+			total += n
+		}
+		if err := <-errc; err != nil {
+			return objects, total, classifyDest(err, contract.ErrInternal), err
+		}
+	}
+	return objects, total, "", nil
+}
+
+// ---- dump (download) ----
+
+func (r *Runner) dump(ctx context.Context, req *contract.Request) contract.RestoreFinished {
+	dq := req.Dump
+	out := contract.RestoreFinished{Request: req.ID, Status: contract.StatusFailed, Target: map[string]string{"kind": "download", "bucket": dq.Upload.Bucket}}
+	fail := func(code string, err error) contract.RestoreFinished {
+		out.Error = cerr(code, err)
+		r.log().Error("dump failed", "error", out.Error.Message)
+		return out
+	}
+	d, ok := r.Plan.Destination(dq.Destination)
+	if !ok {
+		return fail(contract.ErrPlan, fmt.Errorf("destination %s is not in the plan", dq.Destination))
+	}
+	repo, err := r.Repo(d, r.Env.RepositoryPassword)
+	if err != nil {
+		return fail(contract.ErrConfig, err)
+	}
+	snaps, err := r.pointSnapshots(ctx, repo, dq.Point, dq.Item)
+	if err != nil {
+		return fail(classifyDest(err, contract.ErrPlan), err)
+	}
+	p := "/" + strings.TrimPrefix(dq.Path, "/")
+	var snap *restic.Snapshot
+	for i := range snaps {
+		for _, sp := range snaps[i].Paths {
+			if strings.HasPrefix(p, "/"+restic.LayoutPath(sp)) {
+				snap = &snaps[i]
+			}
+		}
+	}
+	if snap == nil {
+		snap = &snaps[0]
+	}
+	region := dq.Upload.Region
+	if region == "" {
+		region = r.Env.StateRegion
+	}
+	dst := r.SourceS3(region)
+	pr, pw := io.Pipe()
+	errc := make(chan error, 1)
+	compress := strings.HasSuffix(dq.Upload.Key, ".zst")
+	go func() {
+		var w io.WriteCloser = pw
+		var zw *zstd.Encoder
+		if compress {
+			zw, _ = zstd.NewWriter(pw, zstd.WithEncoderLevel(zstd.SpeedDefault))
+			w = zw
+		}
+		err := repo.Dump(ctx, snap.ID, p, w, false)
+		if zw != nil {
+			if cerr := zw.Close(); err == nil {
+				err = cerr
+			}
+		}
+		pw.CloseWithError(err)
+		errc <- err
+	}()
+	ct := "application/octet-stream"
+	if compress {
+		ct = "application/zstd"
+	}
+	n, err := dst.Upload(ctx, dq.Upload.Bucket, dq.Upload.Key, pr, -1, &s3.PutOptions{ContentType: ct,
+		Headers: map[string][]string{"Content-Disposition": {`attachment; filename="` + path.Base(dq.Upload.Key) + `"`}}})
+	derr := <-errc
+	if derr != nil {
+		return fail(classifyDest(derr, contract.ErrInternal), derr)
+	}
+	if err != nil {
+		return fail(contract.ErrDestinationUnreachable, fmt.Errorf("uploading the download: %w", err))
+	}
+	out.Bytes, out.Objects, out.Status = n, 1, contract.StatusSuccessful
+	out.Download = &contract.Download{Bucket: dq.Upload.Bucket, Key: dq.Upload.Key, ExpiresAt: dq.Upload.ExpiresAt}
+	return out
+}
+
+// ---- destination test ----
+
+func (r *Runner) testDestination(ctx context.Context, id string) contract.DestinationTested {
+	out := contract.DestinationTested{Destination: id}
+	d, ok := r.Plan.Destination(id)
+	if !ok {
+		out.Error = &contract.Error{Code: contract.ErrPlan, Message: "destination is not in the plan"}
+		return out
+	}
+	c, err := r.DestS3(d)
+	if err != nil {
+		out.Error = cerr(contract.ErrConfig, err)
+		return out
+	}
+	caps, err := Probe(ctx, c, d, r.RunID)
+	out.Capabilities = caps
+	out.OK = err == nil
+	if err != nil {
+		code := contract.ErrDestinationUnreachable
+		if s3.IsDenied(err) {
+			code = contract.ErrDestinationDenied
+		}
+		out.Error = cerr(code, err)
+	}
+	return out
+}
+
+// Probe runs the capability test: PUT, GET, LIST, DELETE on a test
+// prefix, versioning, Object Lock and its mode, and a multipart upload.
+func Probe(ctx context.Context, c *s3.Client, d contract.Destination, runID string) (contract.Capabilities, error) {
+	var caps contract.Capabilities
+	base := strings.Trim(d.Prefix, "/")
+	if base != "" {
+		base += "/"
+	}
+	key := base + ".brewless-test/" + runID
+	data := []byte("brewless-backup capability test " + runID)
+	if _, err := c.Put(ctx, d.Bucket, key, data, nil); err != nil {
+		return caps, fmt.Errorf("PUT: %w", err)
+	}
+	caps.Put = true
+	got, _, err := c.GetBytes(ctx, d.Bucket, key)
+	if err != nil || !bytes.Equal(got, data) {
+		if err == nil {
+			err = errors.New("read back different bytes")
+		}
+		return caps, fmt.Errorf("GET: %w", err)
+	}
+	caps.Get = true
+	found := false
+	if err := c.List(ctx, d.Bucket, base+".brewless-test/", func(it s3.ListItem) error {
+		if it.Key == key {
+			found = true
+		}
+		return nil
+	}); err != nil || !found {
+		if err == nil {
+			err = errors.New("the test object is not listed")
+		}
+		return caps, fmt.Errorf("LIST: %w", err)
+	}
+	caps.List = true
+	if err := c.Delete(ctx, d.Bucket, key); err != nil {
+		return caps, fmt.Errorf("DELETE: %w", err)
+	}
+	caps.Delete = true
+	if v, err := c.Versioning(ctx, d.Bucket); err == nil {
+		caps.Versioning = v == "Enabled"
+	}
+	if on, mode, _, err := c.ObjectLock(ctx, d.Bucket); err == nil && on {
+		caps.ObjectLock = true
+		if mode != "" {
+			caps.LockMode = &mode
+		}
+	}
+	if d.Kind == "bunny" {
+		// Bunny Storage is never immutable, whatever it answers.
+		caps.ObjectLock, caps.LockMode = false, nil
+	}
+	if err := c.MultipartProbe(ctx, d.Bucket, key+".multipart"); err == nil {
+		caps.Multipart = true
+		_ = c.Delete(ctx, d.Bucket, key+".multipart")
+	}
+	return caps, nil
+}
+
+// ---- keys ----
+
+// recoveryKey adds a recovery key to every destination's repository and
+// hands it over encrypted. On any failure the keys it added are removed
+// again, so a recovery key is either in every repository or in none.
+func (r *Runner) recoveryKey(ctx context.Context, req *contract.Request) (string, *contract.Error) {
+	pub := req.RecoveryKey.PublicKey
+	if _, err := keys.ParsePublicKey(pub); err != nil {
+		return contract.StatusFailed, cerr(contract.ErrPlan, err)
+	}
+	password := newRecoveryPassword()
+	added := map[string]string{}
+	repos := map[string]*restic.Repo{}
+	undo := func() {
+		for id, kid := range added {
+			if err := repos[id].KeyRemove(ctx, kid); err != nil {
+				r.log().Warn("could not remove a half-made recovery key", "destination", id, "key", kid)
+			}
+		}
+	}
+	for _, d := range r.Plan.Destinations {
+		r.SetItem("recovery key " + d.ID)
+		repo, err := r.Repo(d, r.Env.RepositoryPassword)
+		if err != nil {
+			undo()
+			return contract.StatusFailed, cerr(contract.ErrConfig, err)
+		}
+		if ok, err := r.preflight(ctx, d); err != nil || !ok {
+			undo()
+			if err == nil {
+				err = fmt.Errorf("destination %s has no repository yet", d.ID)
+			}
+			return contract.StatusFailed, cerr(classifyDest(err, contract.ErrDestinationUnreachable), err)
+		}
+		kid, err := repo.KeyAdd(ctx, password)
+		if err != nil {
+			undo()
+			return contract.StatusFailed, cerr(classifyDest(err, contract.ErrInternal), fmt.Errorf("destination %s: %w", d.ID, err))
+		}
+		added[d.ID], repos[d.ID] = kid, repo
+	}
+	ct, err := keys.Encrypt(pub, password)
+	if err != nil {
+		undo()
+		return contract.StatusFailed, cerr(contract.ErrInternal, err)
+	}
+	data := contract.KeyHandover{Request: req.ID, Ciphertext: ct, Algorithm: keys.Algorithm, KeyIDs: added}
+	// The ciphertext waits in handover/ until the control plane has it.
+	if err := r.Store.PutHandover(ctx, req.ID, map[string]any{"version": 1, "request": req.ID, "ciphertext": ct, "algorithm": keys.Algorithm, "key_ids": added, "written_at": r.now()}); err != nil {
+		r.log().Warn("could not write the handover file", "error", err.Error())
+	}
+	rep := r.report(contract.EventKeyHandover, data)
+	if err := r.Hook.Send(ctx, marshal(rep)); err != nil {
+		r.log().Warn("key.handover not delivered; the control plane reads handover/ instead", "error", scrub.Default.String(err.Error()))
+	}
+	return contract.StatusSuccessful, nil
+}
+
+var newRecoveryPassword = func() string {
+	p := idsRecovery()
+	scrub.Default.Add(p)
+	return p
+}
+
+func (r *Runner) removeKey(ctx context.Context, req *contract.Request) contract.KeyRemoved {
+	out := contract.KeyRemoved{Request: req.ID, KeyIDs: map[string]string{}}
+	var errs []string
+	for _, destID := range sortedKeys(req.RemoveKey.KeyIDs) {
+		kid := req.RemoveKey.KeyIDs[destID]
+		d, ok := r.Plan.Destination(destID)
+		if !ok {
+			errs = append(errs, destID+": not in the plan")
+			continue
+		}
+		repo, err := r.Repo(d, r.Env.RepositoryPassword)
+		if err != nil {
+			errs = append(errs, destID+": "+err.Error())
+			continue
+		}
+		if ok, err := r.preflight(ctx, d); err != nil || !ok {
+			errs = append(errs, destID+": unreachable or no repository")
+			continue
+		}
+		cur, err := repo.CurrentKey(ctx)
+		if err != nil {
+			errs = append(errs, destID+": "+err.Error())
+			continue
+		}
+		if strings.HasPrefix(cur, kid) || strings.HasPrefix(kid, cur) {
+			errs = append(errs, destID+": refusing to remove the runner's own key")
+			continue
+		}
+		if err := repo.KeyRemove(ctx, kid); err != nil {
+			errs = append(errs, destID+": "+err.Error())
+			continue
+		}
+		out.KeyIDs[destID] = kid
+	}
+	if len(errs) > 0 {
+		out.Error = &contract.Error{Code: contract.ErrInternal, Message: scrub.Default.String(strings.Join(errs, "; "))}
+	}
+	return out
+}
+
+// ---- selftest ----
+
+// SelfTest checks the tools and the environment the runner needs.
+func SelfTest(ctx context.Context, workDir string) []string {
+	var problems []string
+	tools := Tools(ctx)
+	if v := tools["restic"]; !atLeast(v, 0, 20) {
+		problems = append(problems, "restic "+v+" is older than 0.20")
+	}
+	if v := tools["rclone"]; !atLeast(v, 1, 76) {
+		problems = append(problems, "rclone "+v+" is older than 1.76")
+	}
+	for _, t := range []string{"pg_dump", "pg_restore", "mariadb-dump"} {
+		if tools[t] == "" {
+			problems = append(problems, t+" is missing")
+		}
+	}
+	for _, t := range []string{"psql", "mariadb"} {
+		if _, err := exec.LookPath(t); err != nil {
+			problems = append(problems, t+" is missing")
+		}
+	}
+	if err := rclone.FUSEAvailable(); err != nil {
+		problems = append(problems, err.Error())
+	}
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		problems = append(problems, "work directory: "+err.Error())
+	} else if f, err := os.CreateTemp(workDir, "selftest"); err != nil {
+		problems = append(problems, "work directory not writable: "+err.Error())
+	} else {
+		f.Close()
+		os.Remove(f.Name())
+	}
+	return problems
+}
+
+func atLeast(v string, major, minor int) bool {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	ma, mi := majorOf(parts[0]), majorOf(parts[1])
+	return ma > major || (ma == major && mi >= minor)
+}
+
+// RunSelfTest is `run selftest` as a reported run.
+func (r *Runner) RunSelfTest(ctx context.Context) int {
+	fin := contract.RunFinished{Command: "run", StartedAt: r.Started, Status: contract.StatusSuccessful}
+	problems := SelfTest(ctx, r.Env.WorkDir)
+	for _, d := range r.Plan.Destinations {
+		c, err := r.DestS3(d)
+		if err != nil {
+			problems = append(problems, d.ID+": "+err.Error())
+			continue
+		}
+		if _, err := c.Versioning(ctx, d.Bucket); err != nil {
+			problems = append(problems, d.ID+": "+err.Error())
+		}
+	}
+	if len(problems) > 0 {
+		fin.Status = contract.StatusFailed
+		fin.Error = &contract.Error{Code: contract.ErrConfig, Message: scrub.Default.String(strings.Join(problems, "; "))}
+	}
+	return r.Finish(ctx, fin, nil, nil)
+}
