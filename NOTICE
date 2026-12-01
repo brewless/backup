@@ -1,0 +1,22 @@
+brewless-backup
+Copyright 2026 Brewless (coding.agency)
+
+This product is licensed under the Apache License, Version 2.0 (LICENSE).
+
+The container image and the release archives bundle the following
+programs unchanged, as separate executables, under their own licences:
+
+- restic (https://restic.net), BSD 2-Clause License,
+  Copyright (c) 2014, Alexander Neumann. See licenses/restic-LICENSE.txt.
+- rclone (https://rclone.org), MIT License,
+  Copyright (C) 2012 by Nick Craig-Wood. See licenses/rclone-COPYING.txt.
+
+The image also contains Debian packages (PostgreSQL client tools under the
+PostgreSQL License, the MariaDB client under the GPL-2.0, and others) under
+their own licences, listed in /usr/share/doc of the image and in the SBOM
+published with every release.
+
+Go modules compiled into the binary and their licences are listed in the
+SBOM: github.com/klauspost/compress (BSD-3-Clause, Apache-2.0 parts),
+github.com/robfig/cron/v3 (MIT), golang.org/x/term and golang.org/x/sys
+(BSD-3-Clause).

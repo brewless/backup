@@ -1,0 +1,5 @@
+/dist/
+/test/results/
+*.test
+*.out
+.DS_Store
