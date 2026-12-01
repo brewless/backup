@@ -1,0 +1,47 @@
+name: nightly-e2e
+
+# The end-to-end run against Brewless's own Scaleway and Bunny test
+# accounts (BL-388 §21). NOT SWITCHED ON: the schedule is commented out and
+# the job only runs when the repository variable BB_E2E_ENABLED is "true"
+# and the secrets below exist. Switching it on creates resources (and costs)
+# in the test account; that is Brewless's decision, not CI's.
+#
+# Secrets: BB_E2E_SCW_ACCESS_KEY, BB_E2E_SCW_SECRET_KEY, BB_E2E_SCW_PROJECT_ID,
+#          BB_E2E_BUNNY_ACCESS_KEY, BB_E2E_BUNNY_SECRET_KEY, BB_E2E_WEBHOOK_SECRET
+# Variables: BB_E2E_ENABLED, BB_E2E_REGION (default fr-par), BB_E2E_BUNNY_BUCKET
+
+on:
+  # schedule:
+  #   - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    if: vars.BB_E2E_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Tools
+        run: |
+          sh build/fetch-tools.sh amd64 "$HOME/bin"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          sudo apt-get update && sudo apt-get install -y fuse3 postgresql-client mariadb-client
+      - name: End to end on the test account
+        env:
+          BB_E2E_SCW_ACCESS_KEY: ${{ secrets.BB_E2E_SCW_ACCESS_KEY }}
+          BB_E2E_SCW_SECRET_KEY: ${{ secrets.BB_E2E_SCW_SECRET_KEY }}
+          BB_E2E_SCW_PROJECT_ID: ${{ secrets.BB_E2E_SCW_PROJECT_ID }}
+          BB_E2E_BUNNY_ACCESS_KEY: ${{ secrets.BB_E2E_BUNNY_ACCESS_KEY }}
+          BB_E2E_BUNNY_SECRET_KEY: ${{ secrets.BB_E2E_BUNNY_SECRET_KEY }}
+          BB_E2E_WEBHOOK_SECRET: ${{ secrets.BB_E2E_WEBHOOK_SECRET }}
+          BB_E2E_REGION: ${{ vars.BB_E2E_REGION || 'fr-par' }}
+          BB_E2E_BUNNY_BUCKET: ${{ vars.BB_E2E_BUNNY_BUCKET }}
+        run: go test -tags e2e -count=1 -timeout 110m -v ./test/e2e/

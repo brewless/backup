@@ -1,0 +1,147 @@
+name: release
+
+# A tag v<semver> builds and publishes, all keyless (Sigstore, GitHub OIDC):
+# - binaries for linux/darwin amd64/arm64, reproducible, with SHA256SUMS
+#   signed by cosign and SLSA level 3 provenance;
+# - the image ghcr.io/brewless/brewless-backup:<semver> for amd64 and arm64,
+#   signed by cosign, with a syft SBOM attestation and SLSA provenance;
+# - a grype scan that fails the release on any Critical finding.
+#
+# Check a release:
+#   cosign verify ghcr.io/brewless/brewless-backup:<v> \
+#     --certificate-identity-regexp '^https://github.com/brewless/backup/.github/workflows/release.yml@refs/tags/v' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  binaries:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    outputs:
+      hashes: ${{ steps.hash.outputs.hashes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Build
+        run: scripts/build.sh dist "${GITHUB_REF_NAME#v}" "$GITHUB_SHA"
+      - name: Checksums and signature
+        working-directory: dist
+        run: |
+          sha256sum brewless-backup_* > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - id: hash
+        working-directory: dist
+        run: echo "hashes=$(sha256sum brewless-backup_* | base64 -w0)" >> "$GITHUB_OUTPUT"
+      - name: SBOM of the binaries
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/brewless-backup.spdx.json
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          draft: true
+          files: |
+            dist/brewless-backup_*
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sigstore.json
+            dist/brewless-backup.spdx.json
+            LICENSE
+            NOTICE
+
+  binaries-provenance:
+    needs: binaries
+    permissions:
+      actions: read
+      id-token: write
+      contents: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
+    with:
+      base64-subjects: ${{ needs.binaries.outputs.hashes }}
+      upload-assets: true
+      draft-release: true
+
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Source date
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ghcr.io/brewless/brewless-backup:${{ github.ref_name }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+          outputs: type=image,rewrite-timestamp=true
+        env:
+          SOURCE_DATE_EPOCH: ${{ env.SOURCE_DATE_EPOCH }}
+      - name: Vulnerabilities (fail on Critical)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ghcr.io/brewless/brewless-backup@${{ steps.push.outputs.digest }}
+          severity-cutoff: critical
+          fail-build: true
+      - name: SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ghcr.io/brewless/brewless-backup@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: image.spdx.json
+      - name: Sign and attest (keyless)
+        env:
+          IMAGE: ghcr.io/brewless/brewless-backup@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate image.spdx.json "$IMAGE"
+      - name: Verify what was published
+        env:
+          IMAGE: ghcr.io/brewless/brewless-backup@${{ steps.push.outputs.digest }}
+        run: |
+          cosign verify "$IMAGE" \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+  image-provenance:
+    needs: image
+    permissions:
+      actions: read
+      id-token: write
+      packages: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0
+    with:
+      image: ghcr.io/brewless/brewless-backup
+      digest: ${{ needs.image.outputs.digest }}
+      registry-username: ${{ github.actor }}
+    secrets:
+      registry-password: ${{ secrets.GITHUB_TOKEN }}

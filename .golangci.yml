@@ -1,0 +1,40 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - gosec
+    - errorlint
+    - misspell
+    - bodyclose
+  settings:
+    gosec:
+      excludes:
+        - G204 # running restic, rclone and the database tools is the job
+        - G304 # reading files the runner names itself
+        - G703 # paths come from the runner's own configuration, not from input
+        - G115 # integer conversions are bounded
+        - G401 # MD5 only for S3's Content-MD5 (required by Object Lock), not for security
+        - G501
+        - G104 # covered by errcheck with the exclusions below
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (io.ReadCloser).Close
+        - (io.WriteCloser).Close
+        - (*os.File).Close
+        - (*io.PipeReader).CloseWithError
+        - (*io.PipeWriter).CloseWithError
+        - os.Remove
+        - os.RemoveAll
+        - (*github.com/brewless/backup/internal/rclone.Mount).Close
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [gosec, errcheck, errorlint, bodyclose]
+      - path: test/
+        linters: [gosec, errcheck, errorlint, bodyclose]
+      - path: internal/s3/s3test/
+        linters: [errcheck]

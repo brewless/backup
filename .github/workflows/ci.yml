@@ -1,0 +1,105 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.8.0
+      - name: go vet (integration build tag too)
+        run: go vet ./... && go vet -tags integration ./test/integration/
+      - name: go.mod is tidy
+        run: go mod tidy && git diff --exit-code go.mod go.sum
+
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -count=1 ./...
+
+  tools:
+    # restic and rclone: signed SHA256SUMS and the pinned SHA-256, both
+    # architectures (threat model T-S1).
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh build/fetch-tools.sh ${{ matrix.arch }} "$RUNNER_TEMP/tools"
+
+  integration:
+    # MinIO (Object Lock Governance and Compliance), PostgreSQL 15–18 with
+    # pgvector, MariaDB 11; the runner with FUSE in a container.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: FUSE for the bucket adapter
+        run: sudo modprobe fuse && ls -l /dev/fuse
+      - run: CONTAINER=docker scripts/it.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: measurements
+          path: test/results/
+          if-no-files-found: ignore
+
+  reproducible:
+    # The same commit builds the same binaries, twice, in different paths.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: |
+          scripts/build.sh "$RUNNER_TEMP/a" 0.0.0-ci "$GITHUB_SHA"
+          cp -r . "$RUNNER_TEMP/src2" && cd "$RUNNER_TEMP/src2"
+          GOCACHE="$RUNNER_TEMP/cache2" scripts/build.sh "$RUNNER_TEMP/b" 0.0.0-ci "$GITHUB_SHA"
+          cd "$RUNNER_TEMP" && (cd a && sha256sum *) > a.sum && (cd b && sha256sum *) > b.sum
+          cat a.sum && diff a.sum b.sum
+
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: brewless-backup:ci
+          build-args: |
+            VERSION=0.0.0-ci
+            COMMIT=${{ github.sha }}
+      - name: Size (≤ 300 MB) and start-up time (< 5 s)
+        run: scripts/image-check.sh brewless-backup:ci
+      - name: Vulnerabilities (fail on Critical)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: brewless-backup:ci
+          severity-cutoff: critical
+          fail-build: true
+          output-format: table
