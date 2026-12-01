@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "event": "run.finished",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "run_id": "59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+  "at": "2026-12-01T02:41:12Z",
+  "data": {
+    "command": "backup",
+    "status": "successful",
+    "started_at": "2026-12-01T02:30:02Z",
+    "finished_at": "2026-12-01T02:41:12Z",
+    "items": [
+      {
+        "id": "01m50050fz9g3ap6az4zajqk2m",
+        "kind": "serverless_database",
+        "name": "privasearch-production",
+        "status": "successful",
+        "snapshot_ids": {
+          "01m9a2b3c4d5e6f7g8h9j0k1m2": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "01m9a2b3c4d5e6f7g8h9j0k1m3": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "bytes_read": 1000,
+        "bytes_added": 100,
+        "files": 1,
+        "fallback": null,
+        "started_at": "2026-12-01T02:30:05Z",
+        "finished_at": "2026-12-01T02:35:00Z",
+        "error": {
+          "code": "oops",
+          "message": "x"
+        }
+      },
+      {
+        "id": "01m50050579g055r4snsctw2fz",
+        "kind": "bucket",
+        "name": "privasearch-production-originals",
+        "status": "successful",
+        "snapshot_ids": {
+          "01m9a2b3c4d5e6f7g8h9j0k1m2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "01m9a2b3c4d5e6f7g8h9j0k1m3": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "bytes_read": 1000,
+        "bytes_added": 100,
+        "files": 1,
+        "fallback": null,
+        "started_at": "2026-12-01T02:30:05Z",
+        "finished_at": "2026-12-01T02:35:00Z",
+        "error": null
+      },
+      {
+        "id": "01m4zwek75be66z5a1xnm9v2e1",
+        "kind": "config",
+        "name": "configuration",
+        "status": "successful",
+        "snapshot_ids": {
+          "01m9a2b3c4d5e6f7g8h9j0k1m2": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "01m9a2b3c4d5e6f7g8h9j0k1m3": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "bytes_read": 1000,
+        "bytes_added": 100,
+        "files": 1,
+        "fallback": null,
+        "started_at": "2026-12-01T02:30:05Z",
+        "finished_at": "2026-12-01T02:35:00Z",
+        "error": null
+      }
+    ],
+    "destinations": [
+      {
+        "id": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+        "status": "successful",
+        "repository_id": "c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2",
+        "repository_bytes": 1830291002,
+        "bytes_added": 104857,
+        "copied": false,
+        "checked": true,
+        "forgotten": 3,
+        "error": null
+      },
+      {
+        "id": "01m9a2b3c4d5e6f7g8h9j0k1m3",
+        "status": "successful",
+        "repository_id": "e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4",
+        "repository_bytes": 1830291002,
+        "bytes_added": 104857,
+        "copied": true,
+        "checked": true,
+        "forgotten": 0,
+        "error": null
+      }
+    ],
+    "kit_hash": "sha256:1212121212121212121212121212121212121212121212121212121212121212",
+    "error": null
+  }
+}

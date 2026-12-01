@@ -1,0 +1,296 @@
+# Backups (BL-388): the contract between the control plane and the runner
+
+This document is the agreement between the parts of Backup & Disaster Recovery. Each part is built against it, and a change here is a change in every part. The decisions behind it are in ADR 0020; the threat model is in `threat-model.md` next to this file. The machine-readable half of the contract is in `schemas/` (JSON Schema, draft-07), with valid examples in `examples/` and documents each schema must refuse in `examples/invalid/`. Both parts test against these files: the runner in Go, the control plane in Pest. Where this text and a schema disagree, the schema wins and this text is fixed. The snippets below are shortened; the files in `examples/` are complete.
+
+- **The runner** (`brewless/backup`, public, Apache-2.0): a Go binary, `brewless-backup`, in the image `ghcr.io/brewless/brewless-backup:<semver>`. It runs as Scaleway Serverless Jobs in the customer's own account and calls pinned `restic`, `rclone`, `pg_dump`/`pg_restore` and `mariadb-dump` binaries. The same binary is the offline recovery tool (`brewless-backup recover`).
+- **The control plane** (`brewless/app`): decides the policy, provisions and deprovisions everything in the customer's account, writes the plan, receives the reports, watches for missed runs, mails, starts restores and shows the console pages.
+- **The customer**, without Brewless: the Recovery Kit (`RECOVERY.md` and `recovery.json` at the root of every destination) and the recovery key are enough to restore with the runner binary or with plain restic and rclone.
+
+Nothing here passes backup data through Brewless. The control plane sees names, sizes, times, counts and snapshot ids, never object contents, database rows, variable values or keys.
+
+## Versions
+
+Every JSON document in this contract carries `"version": 1`. A reader refuses a document with a higher major version than it knows and names the version in its error. Fields may be added within a version; a reader ignores fields it does not know. Removing or changing the meaning of a field is a new version, and the control plane keeps writing the old version for as long as runners that read it are deployed.
+
+The layout of the data inside a repository has its own number, `layout` (now 1), recorded in `recovery.json`. Every runner release can read every older layout; `brewless/backup` keeps fixture repositories of each release in CI to prove it.
+
+## What Scaleway can and cannot do
+
+From the research in BL-388 §4.2 and §10. Phase 0 did not measure these (ADR 0020, "Open points"); the runner's integration tests and the pilot do.
+
+- **Serverless Jobs**: at most 24 h, 6 vCPU, 16 GB RAM, 10 GB of local disk (`/tmp` is RAM, so the runner writes to the disk path or streams). No Private Network. Several cron triggers per job, each with a timezone. Retries up to 5. Up to 20 Secret Manager references per definition. Runs are kept 60 days (`ListJobRuns`). fr-par, nl-ams and pl-waw, not it-mil.
+- **Serverless SQL**: one logical backup a day, kept 7 days. `POST /serverless-sqldb/v1alpha1/regions/{region}/backups/{id}/export` gives a `download_url` to a `.pg_dump` file. No manual backup, no PITR. fr-par only. A `pg_dump` wakes the database.
+- **Managed PostgreSQL/MySQL**: autobackups, manual backups and "prepare export" with a download URL. One Private Network per instance.
+- **Object Storage**: versioning and Object Lock (Governance or Compliance, default retention), cannot be switched off once on. No replication, inventory or event notifications. Bucket policies are allow-only and replace the existing policy. Bucket names are global per region.
+- **One key works in one project at a time**; `ACCESSKEY@<project_id>` reaches another project when the key's IAM application has a policy for it.
+
+## Names
+
+`<project12>` is the first 12 characters of the Scaleway project id without dashes. `<env10>` is the last 10 characters of the environment's ULID, lower case. Bucket names stay under 63 characters whatever the application is called.
+
+| What | Name | Where |
+| --- | --- | --- |
+| Repository bucket (primary destination) | `brewless-backups-<project12>-<env10>` | The environment's project, in the destination region (fr-par → nl-ams; nl-ams, pl-waw, it-mil → fr-par) |
+| State bucket | `brewless-backup-<project12>-<region>` | The environment's project and region. One per project and region, a prefix per environment |
+| Job definitions | `brewless-backup-<app>-<env>-<command>` (`backup`, `maintain`, `run`) | The environment's project and region (fr-par when the region is it-mil) |
+| IAM application, runner | `brewless-backup-runner-<project12>` | The customer's organisation |
+| IAM application, restore | `brewless-backup-restore-<project12>` | The customer's organisation |
+| Runner key (restic password) | Secret `brewless-backup-<app>-<env>` | The environment's project, Secret Manager |
+| Webhook secret | Secret `brewless-backup-<app>-<env>-webhook` | Same |
+| Credentials of a secondary destination | Secret `brewless-backup-dest-<destination ULID>` | Same; the control plane only holds the reference |
+| Database user for backups (Managed PostgreSQL/MySQL) | Secret `brewless-backup-<app>-<env>-db-<item10>`, user `brewless_backup` with read-only rights, made by the control plane | Same. `<item10>` is the last 10 characters of the item's ULID. Serverless SQL needs none: the runner signs in through IAM |
+| Image | `rg.<region>.scw.cloud/<namespace>/brewless-backup@sha256:...` | Mirrored into the customer's registry namespace; the source is `ghcr.io/brewless/brewless-backup` pinned by digest in `config/brewless.php` (`backup.image`, `backup.image_digest`) |
+
+Every secret above sits under the Secret Manager path `/brewless-backup/<app>-<env>/`, so the runner's IAM policy can be narrowed to that path (see "Identities").
+
+Every one of these resources is described as `Brewless backups for <app>/<env>`, so the customer recognises it in the Scaleway console. Brewless removes none of them by itself (see "Leaving").
+
+## The image and its commands
+
+The runner is `/usr/local/bin/brewless-backup`. It writes logs to stdout as JSON lines, through a scrubber that removes anything that looks like a key, a password, a DSN with a password, a presigned query string or a dotenv value (see `threat-model.md`, T-L1).
+
+| Command | Runs as | What it does |
+| --- | --- | --- |
+| `backup` | Job `…-backup`, on its cron triggers (the plan's schedule), and started by the control plane for "Back up now" | Reads `plan.json`, takes every item in order (databases first, then buckets, then the configuration snapshot) into the primary repository, checks the new snapshots, applies `forget` when everything succeeded, fills the secondaries with `restic copy`, rewrites the Recovery Kit on every destination, and reports. Initialises a repository and its runner key the first time. |
+| `maintain` | Job `…-maintain`, weekly cron | `prune` per destination with that destination's policy, then `check --read-data-subset` (the monthly run reads everything). Never in the same run as a backup. |
+| `run` | Job `…-run`, started only through the API with `args` | One-off work the control plane asks for: `restore`, `dump`, `test-destination`, `recovery-key`, `remove-key`, `selftest`. Restores run as the restore IAM application (see "Identities"). |
+| `recover` | On a laptop, from the GitHub release or the image | The offline tool. Reads `recovery.json` and asks for the recovery key; needs nothing from Brewless. |
+
+Exit codes: 0 success, 2 partial (at least one item failed), 3 failed, 4 refused (overlap guard, bad plan, version too new), 5 configuration error (missing variable or secret). A run that exits non-zero has already written `status.json` and sent its report when it could.
+
+### Environment
+
+| Variable | Source | Meaning |
+| --- | --- | --- |
+| `BB_ORGANISATION` | plain | The organisation's slug at Brewless |
+| `BB_ENVIRONMENT` | plain | The environment's ULID |
+| `BB_REGION` | plain | The environment's region (where the sources are) |
+| `BB_PROJECT_ID` | plain | The environment's Scaleway project |
+| `BB_STATE_BUCKET` | plain | The state bucket |
+| `BB_STATE_REGION` | plain | The state bucket's region |
+| `BB_STATE_PREFIX` | plain | `<environment ULID>/` |
+| `BB_ACCESS_KEY`, `BB_SECRET_KEY` | Secret Manager | The key of the runner (or, for `run restore`, the restore) IAM application |
+| `BB_REPOSITORY_PASSWORD` | Secret Manager (`brewless-backup-<app>-<env>`), mounted as a file at `/secrets/repository` | The runner key. Absent on the very first run; `backup` then makes it (see "Keys") |
+| `BB_WEBHOOK_URL` | plain | `https://<central>/webhooks/backup/<organisation>/<environment>` |
+| `BB_WEBHOOK_SECRET` | Secret Manager | HMAC secret for the reports |
+| `BB_DEST_<ULID>_ACCESS_KEY`, `BB_DEST_<ULID>_SECRET_KEY` | Secret Manager | Credentials of each secondary destination, by the destination's ULID |
+| (file) `/secrets/db/<item ULID>` | Secret Manager, `brewless-backup-<app>-<env>-db-<item10>`, mounted as a file | JSON `{"user","password"}` of the database user for a database item whose plan says `"credentials": "secret"`, and of a restore target that says the same (by the target's id). One secret per database, so a job stays under Scaleway's 20 references |
+| `BB_DEADLINE` | plain, set per run by the control plane when it starts a run | RFC 3339; the runner stops new work after it |
+
+Arguments go in `args` (`run restore --request <id>`), never in variables, because a job definition's variables are shared by every run.
+
+The runner signs S3 requests itself (SigV4, `s3.<region>.scw.cloud`) and calls Scaleway's APIs with `X-Auth-Token: BB_SECRET_KEY`. restic and rclone get their credentials through their own environment variables, set by the runner for each call and never written to disk.
+
+## Identities
+
+| IAM application | Permissions (scoped to the environment's project) | Used by |
+| --- | --- | --- |
+| `brewless-backup-runner-<project12>` | `ObjectStorageObjectsRead` on the source buckets and the state bucket; `ObjectStorageObjectsWrite` on the state bucket and the repository bucket; `ObjectStorageObjectsDelete` on the repository bucket (under Object Lock that only makes delete markers) and on `<prefix>runs/` and `<prefix>handover/` in the state bucket; `ServerlessSQLDatabaseReadOnly`; `RelationalDatabasesReadOnly` plus backup export; `SecretManagerSecretAccess` (read versions) and `SecretManagerSecretCreate` (add the first run's runner key with `CreateSecretVersion`; it also allows making new secrets), both with a resource-level condition `resource.name.startsWith("/brewless-backup/")` on the secret's path. **Unverified:** taken from Scaleway's documentation, not tested; checked on the first provisioning against Brewless's test account. If the condition does not hold, the runner can read every secret in its project, and the documentation says so | `backup`, `maintain`, `run` except restores |
+| `brewless-backup-restore-<project12>` | Read on the repository and state buckets; write only on the restore target Brewless names in the request (a new bucket or database it made for the restore) | `run restore` |
+
+Bucket policies on the repository bucket allow only these two applications to read and write objects (allow-only, like `ScalewayRuntime::isolateBackups`). Brewless's connection key may change the bucket's settings and policy but never read or write its objects; a bucket policy cannot name the account owner, who keeps access through the console's own rights. A `brewless-backup-prune` application with the only delete permission on the repository follows in phase 6 (BL-398); until then the runner holds it.
+
+The application's own storage key and Brewless's connection key get no access to the repository bucket through the bucket policy.
+
+## The state bucket
+
+Private, versioned, with a lifecycle rule that expires `runs/` objects after 400 days and noncurrent versions after 30 days. Excluded from every backup. One prefix per environment, `<environment ULID>/`. The control plane writes the plan and the configuration snapshot; the runner writes everything else.
+
+| Key (under the prefix) | Written by | Contents |
+| --- | --- | --- |
+| `plan.json` | control plane | What to back up, where and how. Schema `plan.schema.json` |
+| `env-snapshot.json` | control plane | The configuration snapshot. Schema `env-snapshot.schema.json` |
+| `status.json` | runner | The current state, with a heartbeat. Schema `status.schema.json` |
+| `runs/<run_id>.json` | runner | The full report of one run, the same `data` as the webhook's `run.finished`. Kept 400 days |
+| `requests/<request ULID>.json` | control plane | A restore, dump, destination test or recovery-key request (see below). Deleted by the runner when done |
+| `handover/<request ULID>.json` | runner | The encrypted recovery key, until the control plane has it (see "Keys"). Deleted by the control plane after reading |
+| `kit/recovery.json` | runner | The latest Recovery Kit metadata, also written to every destination |
+
+The control plane writes `plan.json` and `env-snapshot.json` on every manifest apply, release, DNS change, edge change, policy or destination change, and when backups are switched on. The runner reads them at the start of every run and refuses (exit 4) a plan whose `environment` is not `BB_ENVIRONMENT`.
+
+### `plan.json`
+
+```json
+{
+  "version": 1,
+  "organisation": "coding-agency",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "application": "privasearch",
+  "environment_slug": "production",
+  "region": "fr-par",
+  "written_at": "2026-12-01T16:40:00Z",
+  "enabled": true,
+  "timezone": "Europe/Amsterdam",
+  "schedule": {"kind": "daily", "at": "03:30"},
+  "retention": {"last": 3, "hourly": 0, "daily": 30, "weekly": 0, "monthly": 0, "yearly": 0},
+  "secrets": true,
+  "items": [
+    {"id": "01m50050fz9g3ap6az4zajqk2m", "kind": "serverless_database", "name": "privasearch-production",
+     "region": "fr-par", "external_id": "cdfa5f33-a29f-457f-bf7b-5472ccc8b715", "engine": "postgresql",
+     "method": "native_export", "database": "privasearch", "credentials": "iam"},
+    {"id": "01m5abc...", "kind": "bucket", "name": "privasearch-production-originals", "region": "fr-par",
+     "exclude": ["cache/", "*.tmp"], "shard": "none"}
+  ],
+  "excluded": [
+    {"id": "01m5def...", "kind": "bucket", "name": "privasearch-production-backups", "reason": "app_backup_bucket"}
+  ],
+  "unsupported": [],
+  "destinations": [
+    {"id": "01m9aaa...", "role": "primary", "kind": "scaleway", "region": "nl-ams",
+     "endpoint": "https://s3.nl-ams.scw.cloud", "bucket": "brewless-backups-1f116b86341d-a1xnm9v2e1",
+     "prefix": "repo", "path_style": false, "lock": {"mode": "governance", "days": 37}, "retention": null},
+    {"id": "01m9bbb...", "role": "secondary", "kind": "bunny", "region": "de",
+     "endpoint": "https://storage.bunnycdn.com", "bucket": "acme-backups", "prefix": "privasearch-production",
+     "path_style": true, "lock": null, "retention": {"last": 3, "monthly": 12}}
+  ],
+  "limits": {"run_seconds": 79200, "check_subset_percent": 1, "full_check_day": 1}
+}
+```
+
+- `schedule.kind` is `daily` (with `at`), `hourly` (with `minute`) or `cron` (with `expression`). The cron triggers at Scaleway are made from it by the control plane; the runner only reads it to compute `next_run_at` and the grace period.
+- `method` for a database: `native_export` (the provider's newest backup, exported) or `dump` (a direct dump). With `native_export`, the runner falls back to `dump` when the newest native backup is older than 26 hours, and says so in the item's result (`fallback: "dump"`). `dump` against a Managed Database without a public endpoint is refused by the control plane before it reaches the plan (it becomes `unsupported` until the Instance fallback exists).
+- `credentials` for a database: `iam` (Serverless SQL, the runner's own IAM application) or `secret` (the file `/secrets/db/<item ULID>`). A run that needs a secret it does not find fails that item with `secret_missing`; with `native_export` the secret is only needed for the fallback to `dump`.
+- `excluded` and `unsupported` are listed so the runner can tell the difference between "not asked" and "forgotten" when it checks a snapshot against the plan, and so `recovery.json` can say what is not in the backup. `reason` is one of `app_backup_bucket`, `repository`, `state`, `malware`, `edge_storage`, `customer_excluded`, `shared_elsewhere`, `cache`, `no_export_api`.
+- `retention` at the top is the primary's policy. A destination's own `retention` overrides it for that destination. `last` is never below 3: the control plane writes at least 3 whatever the customer asked.
+- `lock.days` is the default retention on the bucket, which the control plane set when it made it; the runner only reads it to report.
+- The credentials of a destination are never in the plan. The runner finds them as `BB_DEST_<ULID>_*`.
+
+### `env-snapshot.json`
+
+The configuration of the environment as Brewless knows it, without a single secret value. Schema `env-snapshot.schema.json`.
+
+```json
+{
+  "version": 1,
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "written_at": "2026-12-01T16:40:00Z",
+  "trigger": "release",
+  "manifest": "organisation: coding-agency\napplication: privasearch\n...",
+  "manifest_hash": "sha256:9f2c...",
+  "settings": {"region": "fr-par", "framework": "laravel", "php": "8.4", "sizing": {"web": {"min": 0, "max": 5, "memory": 512, "cpu": 500}}, "crons": [], "workers": [], "realtime": null},
+  "resources": [{"kind": "serverless_database", "name": "privasearch-production", "region": "fr-par", "desired": {"engine_version": "16", "cpu_min": 0, "cpu_max": 4}}],
+  "release": {"id": "01m...", "git_sha": "40f13e10683f...", "image": "rg.fr-par.scw.cloud/brewless-1f116b86/privasearch@sha256:..."},
+  "dns": [{"zone": "privasearch.eu", "name": "@", "type": "CNAME", "value": "privasearch.b-cdn.net", "ttl": 300}],
+  "edge": {"pull_zone": "privasearch-production", "hostnames": ["privasearch.eu"], "settings": {"cache": "365d"}},
+  "secret": {"id": "c5a0...", "name": "privasearch-production-env", "revision": 14, "keys": ["APP_KEY", "DB_PASSWORD", "MAIL_PASSWORD"]}
+}
+```
+
+`secret.keys` are names only. The values reach the backup only when `plan.json` has `"secrets": true`: the runner then reads that revision of the secret in the customer's account and stores it in the snapshot as `config/env.dotenv`, encrypted by restic like everything else. Brewless never sees it.
+
+### `status.json`
+
+Written by the runner at the start of a run, every 60 seconds while it runs (the heartbeat), and at the end. Schema `status.schema.json`.
+
+```json
+{
+  "version": 1,
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "runner": "1.0.0",
+  "updated_at": "2026-12-02T02:31:00Z",
+  "running": {"run_id": "6a0f...", "command": "backup", "started_at": "2026-12-02T02:30:01Z", "heartbeat_at": "2026-12-02T02:31:00Z", "item": "privasearch-production"},
+  "last": {"run_id": "59ee...", "command": "backup", "status": "successful", "started_at": "...", "finished_at": "...", "reported": true},
+  "last_success_at": "2026-12-01T02:41:12Z",
+  "next_run_at": "2026-12-03T02:30:00Z",
+  "unreported": ["58aa..."],
+  "destinations": {"01m9aaa...": {"repository_id": "c1d2...", "repository_bytes": 1830291002, "snapshot_count": 94, "last_success_at": "..."}}
+}
+```
+
+- **The overlap guard.** A run refuses to start (exit 4, report `run.refused`) while `running` names another run whose `heartbeat_at` is less than 10 minutes old. A heartbeat older than that is a dead run: the new run takes over, records it as `failed` with `error: "abandoned"`, and removes a stale restic lock older than 30 minutes (`restic unlock`).
+- `unreported` lists runs whose report did not reach Brewless. Every run first resends those from `runs/` (oldest first, at most 20), then its own.
+
+## Inside a repository
+
+Every destination is a restic repository (format version 2, zstd). `restic backup --stdin-from-command` stores exactly one file per snapshot, and spooling a dump to disk would break the job's 10 GB, so a database is two snapshots (data and meta). A run makes one or two restic snapshots per item (more for a sharded bucket) and one for the configuration, all with `--host brewless-backup` and tagged with the run, so a **recovery point** is the set of snapshots that share a `run:` tag.
+
+| Snapshot | Path inside the snapshot | Tags |
+| --- | --- | --- |
+| A database, data | `db/<name>.sql` (plain SQL, uncompressed; restic compresses) | `bb`, `env:<ULID>`, `run:<run_id>`, `item:<item id>`, `kind:database`, `part:data` |
+| A database, meta | `db/<name>.meta.json` | the same, with `part:meta` instead of `part:data` |
+| A bucket | `buckets/<name>/…` (the objects as files) and `manifest/<name>.jsonl` | `…`, `kind:bucket` (and `shard:<prefix>` when sharded) |
+| The configuration | `config/env-snapshot.json`, and `config/env.dotenv` when secrets are on | `…`, `kind:config` |
+
+A pinned recovery point has the tag `pinned` on each of its snapshots. `forget` runs once per item and part, selected with `--tag item:<id>[,shard:<prefix>][,part:<part>]` and with `--group-by ''`, always with `--keep-tag pinned --keep-last <last>` and the GFS policy. Grouping by tags would never forget anything, because every snapshot carries its own `run:` tag.
+
+`db/<name>.meta.json`: `{"version":1,"engine":"postgresql","server_version":"16.4","extensions":[{"name":"vector","version":"0.8.0"}],"encoding":"UTF8","collation":"en_US.utf8","schemas":["public"],"bytes":5368709120,"roles":[{"name":"privasearch","grants":["CONNECT","CREATE"]}],"rows":{"public.documents":120332},"source":{"method":"native_export","backup_id":"…","backup_at":"…"},"tool":"pg_restore 17.2"}`. No passwords.
+
+`manifest/<name>.jsonl`, one line per object: `{"key","size","last_modified","etag","checksum_algorithm","checksum","content_type","cache_control","content_disposition","content_encoding","metadata":{...}}`. Only objects whose `(size, last_modified, etag)` changed since the previous manifest get a new HEAD.
+
+### The Recovery Kit at every destination
+
+After every successful run the runner writes, at the root of each destination (next to the repository prefix), `RECOVERY.md` (the steps in plain language, generated from a template in `brewless/backup`) and `recovery.json` (schema `recovery.schema.json`). Neither holds a key or a password. On a bucket with Object Lock, the previous versions stay as versions; the current one is the newest.
+
+## Reports to the control plane (signed webhook)
+
+`POST BB_WEBHOOK_URL` with a JSON body and the same signature as Malware Protection:
+
+- `X-Brewless-Timestamp: <unix seconds>`
+- `X-Brewless-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`
+
+The control plane refuses a timestamp more than 5 minutes from its own clock, and a body over 1 MiB. Because the runner resends late reports (see `unreported`), a resent report gets a fresh timestamp and signature; its `at` stays the time of the event. The control plane handles a report once per `(run_id, event)`: the same pair again is answered 204 and changes nothing. The runner retries a failed delivery 5 times with backoff (10 s, 30 s, 2 min, 5 min, 10 min), then leaves it in `unreported`.
+
+Every report is `{"version": 1, "event", "environment", "run_id", "at", "data"}`. Schema `report.schema.json`.
+
+| Event | When | `data` |
+| --- | --- | --- |
+| `run.started` | A run began | `{"command","trigger":"schedule"|"manual"|"cli"|"rollout","runner","job_run_id"}` |
+| `run.finished` | A run ended, also when it failed | `{"command","status","started_at","finished_at","items":[…],"destinations":[…],"kit_hash","error"}` (below) |
+| `run.refused` | The overlap guard, a plan for another environment, or a version too new | `{"command","reason","running_run_id"}` |
+| `destination.tested` | `run test-destination` ended | `{"destination","ok","capabilities":{"put","get","list","delete","versioning","object_lock","lock_mode","multipart"},"error"}` |
+| `restore.finished` | `run restore` or `run dump` ended | `{"request","status","target","bytes","objects","download":{"bucket","key","expires_at"},"error"}` |
+| `key.handover` | `run recovery-key` made and encrypted a recovery key | `{"request","ciphertext","algorithm":"RSA-OAEP-256","key_ids":{"<destination ULID>":"<restic key id>"}}` |
+| `key.removed` | `run remove-key` ended | `{"request","key_ids":{…},"error"}` |
+
+`run.finished.data.status` is one of `successful`, `partial`, `failed`. `verifying` is a state in `status.json`, not a report; `overdue`, `restoring` and `restore_verified` are the control plane's own (BL-388 §5.8).
+
+An item in `run.finished.data.items`: `{"id","kind","name","status":"successful"|"failed"|"skipped","snapshot_ids":{"<destination ULID>":"<restic id>"},"bytes_read","bytes_added","files","fallback","started_at","finished_at","error"}`. A destination in `destinations`: `{"id","status","repository_id","repository_bytes","bytes_added","copied","checked","forgotten","error"}`.
+
+An `error` is always `{"code","message"}`. `code` is one of: `config`, `plan`, `secret_missing`, `source_unreachable`, `source_denied`, `export_failed`, `export_timeout`, `dump_failed`, `destination_unreachable`, `destination_denied`, `destination_full`, `lock_failed`, `check_failed`, `copy_failed`, `deadline`, `abandoned`, `internal`. `message` is English, for the console, and passes the scrubber; it never holds an object key, a row or a value.
+
+A report never holds object contents, object keys, variable values or keys. It holds counts, sizes, times, resource names and restic ids.
+
+## Requests from the control plane
+
+For anything other than a scheduled backup, the control plane writes `requests/<request ULID>.json` into the state bucket and starts the `run` job (or `backup` for "Back up now") through `POST /serverless-jobs/v1alpha2/regions/{region}/job-definitions/{id}/start` with `args`, and records the Scaleway run id. Schema `request.schema.json`.
+
+```json
+{"version": 1, "id": "01mabc...", "environment": "01m4zwek...", "kind": "restore",
+ "written_at": "...", "expires_at": "...",
+ "restore": {"point": "run:59ee...", "destination": "01m9aaa...", "item": "01m50050fz9g3ap6az4zajqk2m",
+             "paths": [], "target": {"kind": "serverless_database", "name": "privasearch-restore-0112", "external_id": "...", "credentials": "iam"},
+             "overwrite": false}}
+```
+
+`kind` is `restore`, `dump`, `test-destination`, `recovery-key` or `remove-key`. A database target says `credentials` as a plan item does; for `secret` the control plane mounts the target's secret by the target's id before it starts the run. A request past `expires_at` is refused. The runner deletes the request file when it is done. `overwrite: true` is only written after the console's double confirmation (BL-388 §5.9); the runner then also takes a fresh snapshot of the target before it writes.
+
+## Keys
+
+- **The runner key** is the restic password of every repository of the environment (each destination is its own repository with its own master key; the same password opens a key file in each). The first `backup` run makes it (32 random bytes, base64) when `/secrets/repository` is absent, and stores it with `CreateSecretVersion` in `brewless-backup-<app>-<env>`, which the control plane made empty (see the IAM table for who can access it). The runner writes it before it initialises any repository, so a run that dies in between leaves a key without a repository, never the reverse.
+- **The recovery key** is a second restic key file in every repository, with a password the runner makes and that only the customer keeps. The handover:
+  1. The browser makes an RSA-OAEP key pair (3072 bits, SHA-256) with WebCrypto, keeps the private key as a non-extractable `CryptoKey` in memory, and sends the public key (SPKI, base64) to the control plane.
+  2. The control plane writes a `recovery-key` request with that public key (`"recovery_key": {"public_key": "...", "replaces": ["<key id>"]}`), valid 30 minutes, and starts `run`.
+  3. The runner makes a password (32 random bytes, base64url), adds it with `restic key add` to every destination's repository, encrypts it with the public key, and reports `key.handover` with the ciphertext and the new key ids. It does not write the plain password anywhere and keeps it in memory only for those calls.
+  4. The control plane stores the ciphertext (at most 24 hours) and shows it once: the browser decrypts it, shows it with copy and download, and asks for 4 of its characters back. On confirmation the control plane deletes the ciphertext, records `recovery_key_confirmed_at` and, when `replaces` was given, writes a `remove-key` request for the old key ids.
+  5. The command line (`brewless backup:recovery-key <env>`) does the same with a key pair it makes locally.
+
+  A recovery key that is never confirmed is removed again after 24 hours by a `remove-key` request, so an unseen key never stays valid.
+- **Rotation of the runner key**: `restic key add` with a new password, `CreateSecretVersion`, then `restic key remove` of the old key id, per destination. The master key stays. Full rotation (a new master key) is `restic copy` to a new repository, v2 (BL-403).
+
+## Retention and maintenance
+
+These rules are part of the contract, because breaking them loses data:
+
+1. `forget` only runs in a `backup` run in which every item succeeded and the new snapshots passed `check`, and only on the destination where that held.
+2. `--keep-last` is never below 3, and pinned snapshots are always kept.
+3. `prune` only runs in `maintain`, never in a run that had a failure, and per destination with that destination's policy.
+4. Under Object Lock, `forget` and `prune` delete objects that then stay as noncurrent versions until the lock period ends; the space is freed only after that. The runner never asks for a governance bypass.
+5. A secondary is only filled from a primary snapshot that passed `check`.
+
+## Watching from the control plane
+
+The hourly scheduler (:05) compares per environment the expected runs (from the plan's schedule) with what it heard: the webhook reports, `status.json` (read directly from the state bucket with Brewless's connection key, which may read the state bucket but not the repository), and `ListJobRuns`. No success within the schedule plus a grace of 3 hours means `overdue`, and a mail. Brewless never asks the application anything for this.
+
+## Leaving
+
+Brewless never deletes a repository bucket, a state bucket or a recovery key because a subscription ended or an environment was detached. Detaching offers two choices: the jobs keep running on their own (their reports then fail silently, and the customer pays the provider), or Brewless removes the jobs and the IAM applications and leaves the buckets and secrets. Removing the buckets is the customer's own act at Scaleway.

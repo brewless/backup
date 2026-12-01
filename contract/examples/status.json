@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "runner": "1.0.0",
+  "updated_at": "2026-12-02T02:31:00Z",
+  "running": {
+    "run_id": "6a0f1c2e-0b7d-4e0a-9d51-2f0c8a7e6b11",
+    "command": "backup",
+    "started_at": "2026-12-02T02:30:01Z",
+    "heartbeat_at": "2026-12-02T02:31:00Z",
+    "item": "privasearch-production"
+  },
+  "last": {
+    "run_id": "59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "command": "backup",
+    "status": "successful",
+    "started_at": "2026-12-01T02:30:02Z",
+    "finished_at": "2026-12-01T02:41:12Z",
+    "reported": true
+  },
+  "last_success_at": "2026-12-01T02:41:12Z",
+  "next_run_at": "2026-12-03T02:30:00Z",
+  "unreported": [],
+  "destinations": {
+    "01m9a2b3c4d5e6f7g8h9j0k1m2": {
+      "repository_id": "c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2",
+      "repository_bytes": 1830291002,
+      "snapshot_count": 94,
+      "last_success_at": "2026-12-01T02:41:12Z"
+    }
+  }
+}

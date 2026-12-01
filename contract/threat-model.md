@@ -1,0 +1,58 @@
+# Backups (BL-388): threat model
+
+A review of BL-388 §8 against the contract in `contract.md`, written 1 December 2026 for phase 1 (BL-393). Each threat has an id that the runner's and the control plane's tests refer to. "Residual" is what stays true after the mitigation, and is said in the documentation. Phase 6 (BL-398) reviews this again before the pilot, with the pentest of the webhook and the restore endpoints.
+
+## What is worth protecting
+
+| Asset | Where it lives | Who may read it |
+| --- | --- | --- |
+| Backup data (dumps, objects, dotenv) | restic repositories in the customer's buckets, encrypted | The runner, the restore application, the holder of the recovery key |
+| The runner key | Customer's Secret Manager, `brewless-backup-<app>-<env>` | The runner application. Brewless technically can, through its connection key (see T-K2) |
+| The recovery key | Only with the customer, after the handover | The customer |
+| The webhook secret | Customer's Secret Manager and Brewless's database (encrypted) | The runner and the control plane |
+| The plan and configuration snapshot | State bucket, readable to the runner | Holds names and settings, no values |
+| Reports and run history | Brewless's tenant database | Members of the organisation, Brewless staff |
+
+## Who might attack
+
+- **A1** Someone with the application's own storage key (a compromised application, a leaked `.env`).
+- **A2** Someone with the runner's key (a compromised runner image or job).
+- **A3** Someone with an admin key of the customer's Scaleway account, or the account itself.
+- **A4** Someone with Brewless's connection key for the customer, or inside Brewless.
+- **A5** Someone on the internet who finds the webhook or the console endpoints.
+- **A6** A compromised supply chain: a dependency of the runner, the base image, ghcr.io.
+
+## Threats and what answers them
+
+| Id | Threat | Actor | Mitigation in the contract | Residual |
+| --- | --- | --- | --- | --- |
+| T-D1 | Delete or overwrite the backups | A1 | The repository bucket's policy allows only the runner and restore applications and the owner; the app key is not among them | None for A1 |
+| T-D2 | Delete the backups with the runner key (ransomware that took the runner) | A2 | Object Lock: deletes become delete markers, versions stay until the lock ends; the runner never asks for a governance bypass | `prune` with the runner key frees nothing before the lock ends, but the runner also holds the only Delete permission until phase 6 splits off `backup-prune` |
+| T-D3 | Delete the backups as account admin | A3 | Compliance mode, chosen per environment, refuses even the owner; a secondary at another provider and account | Under Governance (the default) an admin can delete with bypass. Said plainly in the scenario matrix |
+| T-D4 | Lose the primary region or provider | none | Primary in another region; secondary at another provider through `restic copy` | Bunny is never immutable |
+| T-C1 | Read backup data from a bucket | A1, anyone with read on the bucket | restic encrypts client-side (AES-256-CTR + Poly1305); bucket policy keeps A1 out | Sizes and object counts of the encrypted packs are visible |
+| T-C2 | Read backup data as Brewless | A4 | Brewless never holds a key in its database; reports carry no contents; restores run in the customer's account | Brewless creates the job and could read the runner key from Secret Manager. Documented; no "zero-knowledge". Opt-out for secrets in the backup (`backup.secrets: false`) |
+| T-C3 | Read the recovery key during the handover | A4, A5 | Encrypted to a key pair the browser made, non-extractable; Brewless stores only ciphertext, at most 24 h, deleted on display | Whoever controls the console's JavaScript at that moment could swap the public key. That is the same trust as signing in |
+| T-K1 | Steal the runner key from a log or report | A4, A5 | Scrubber on stdout and stderr; the password is a mounted file, never a variable in a report; error messages pass the scrubber; a test feeds known secrets through every path | Logs at Scaleway Cockpit belong to the customer |
+| T-K2 | Use Brewless's connection key to read the runner key | A4 | The runner application's policy narrowed by a resource-level condition to the `/brewless-backup/` secret path (unverified until the first provisioning); audit entry for every Brewless call that touches backup secrets | Scaleway requires `SecretManagerSecretAccess` for the job's creator, so the condition cannot exclude Brewless entirely. Stated in the security docs |
+| T-K3 | Lose every key | none | The recovery key handover asks for 4 characters back; reminder mail until confirmed; an unconfirmed key is removed after 24 h, so no false sense of safety | Losing both keys makes the backups unreadable. Said in the console and the docs |
+| T-K4 | Abuse the database user the runner backs up with | A2, A4 | A separate user `brewless_backup` with read-only rights per Managed Database; its password only in the customer's Secret Manager (`…-db-<item10>`), mounted as a file for the runner; never in the plan or a report | Someone with the runner's identity can read the database, which a backup needs anyway |
+| T-W1 | Forge a report (mark a failed backup successful) | A5 | HMAC-SHA256 over timestamp and body with a secret per environment; 5-minute window; 1 MiB limit; idempotent on `(run_id, event)` | A forged report needs the secret. The watchdog also reads `status.json` and `ListJobRuns`, so a forged success without a real run shows up as a mismatch |
+| T-W2 | Replay an old report | A5 | The 5-minute window and the `(run_id, event)` key | None |
+| T-W3 | Swamp the webhook | A5 | Throttle per environment, like `malware-webhook`; the route has no session | None worth more |
+| T-R1 | Restore over production by mistake or on purpose | A member, A4 | The default target is a new resource; overwrite needs the console's double confirmation and makes a snapshot of the target first; every restore is an operation with audit entries; re-authentication in phase 6 | A member with the right to restore can still choose overwrite |
+| T-R2 | Exfiltrate data through a restore or a download | A member | Downloads are presigned links in the customer's own bucket, 1 hour; restores write only to targets Brewless made for the request; audit | A member may legitimately download data. That is the role's right |
+| T-P1 | A request file in the state bucket is altered | A2, A3 | The runner only acts on requests that the control plane also announces through `args` when it starts the job, and refuses expired ones | Someone with write on the state bucket can already do worse |
+| T-P2 | A plan points the runner at another environment's data | A4 bug | The runner refuses a plan whose `environment` is not its own; the runner's IAM application is scoped to its project | Two environments in one project share the runner application (one per project) |
+| T-S1 | A poisoned runner image | A6 | Built in public CI, signed (cosign keyless), SBOM and SLSA provenance, grype on Critical; pinned digest; restic and rclone verified by checksum and signature; image mirrored into the customer's registry | A compromised maintainer account can still publish; the digest pin means it only spreads with a Brewless release |
+| T-S2 | ghcr.io unavailable during recovery | none | Mirror in the customer's registry; binaries in GitHub Releases; plain restic works | None |
+| T-G1 | Personal data stays in backups after an erasure request | none | Retention limited and documented; erasure log recommended to re-apply after a restore | Immutable copies cannot be erased before the lock ends. Documented (BL-388 §5.7) |
+| T-G2 | Backups leave the EU | Customer choice | EU regions by default; a non-EU secondary needs an explicit confirmation | The customer may choose it |
+| T-L1 | Object keys or values in Brewless's database | A4 | Reports carry counts, sizes, names of resources and restic ids only; schema `report.schema.json` has no field for an object key | Resource names (bucket and database names) are stored, as everywhere in Brewless |
+
+## Checks this asks of the next phases
+
+- Phase 2 (runner): a scrubber test with known secrets through stdout, stderr, errors and reports (T-K1); the overlap guard and plan refusal (T-P2); Object Lock behaviour against MinIO in both modes (T-D2, T-D3); signed and checksummed tool downloads (T-S1).
+- Phase 3 (control plane): webhook tests for a bad signature, an old timestamp, a replay and an oversized body (T-W1, T-W2); the bucket policy on the repository bucket excludes the app key and the connection key (T-D1, T-C1); audit entries for every backup mutation; the effective policy never writes `last` below 3.
+- Phase 5 (restore): the default target is new; overwrite only with the double confirmation and a snapshot first (T-R1).
+- Phase 6: the separate `backup-prune` application (T-D2), re-authentication for destructive actions (T-R1), the pentest of the webhook and the restore and download endpoints, and a second review of this document.

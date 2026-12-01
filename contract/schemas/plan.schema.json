@@ -1,0 +1,462 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://brewless.eu/schemas/backups/plan.schema.json",
+  "title": "Backup plan",
+  "description": "Written by the control plane to <state bucket>/<environment>/plan.json. Never holds a credential.",
+  "type": "object",
+  "required": [
+    "version",
+    "organisation",
+    "environment",
+    "application",
+    "environment_slug",
+    "region",
+    "written_at",
+    "enabled",
+    "timezone",
+    "schedule",
+    "retention",
+    "secrets",
+    "items",
+    "excluded",
+    "unsupported",
+    "destinations",
+    "limits"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "organisation": {
+      "type": "string"
+    },
+    "environment": {
+      "$ref": "#/definitions/ulid"
+    },
+    "application": {
+      "type": "string"
+    },
+    "environment_slug": {
+      "type": "string"
+    },
+    "region": {
+      "enum": [
+        "fr-par",
+        "nl-ams",
+        "pl-waw",
+        "it-mil"
+      ]
+    },
+    "written_at": {
+      "$ref": "#/definitions/time"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "schedule": {
+      "$ref": "#/definitions/schedule"
+    },
+    "retention": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/retention"
+        },
+        {
+          "properties": {
+            "last": {
+              "minimum": 3
+            }
+          },
+          "required": [
+            "last"
+          ]
+        }
+      ]
+    },
+    "secrets": {
+      "type": "boolean"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/item"
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/skipped"
+      }
+    },
+    "unsupported": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/skipped"
+      }
+    },
+    "destinations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/destination"
+      },
+      "contains": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "const": "primary"
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "required": [
+        "run_seconds",
+        "check_subset_percent",
+        "full_check_day"
+      ],
+      "properties": {
+        "run_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400
+        },
+        "check_subset_percent": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "full_check_day": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 28
+        }
+      }
+    }
+  },
+  "definitions": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "retention": {
+      "type": "object",
+      "properties": {
+        "last": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hourly": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "daily": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weekly": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "monthly": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yearly": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "region"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/ulid"
+        },
+        "kind": {
+          "enum": [
+            "serverless_database",
+            "database",
+            "bucket"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "region": {
+          "enum": [
+            "fr-par",
+            "nl-ams",
+            "pl-waw",
+            "it-mil"
+          ]
+        },
+        "external_id": {
+          "type": "string"
+        },
+        "engine": {
+          "enum": [
+            "postgresql",
+            "mysql"
+          ]
+        },
+        "method": {
+          "enum": [
+            "native_export",
+            "dump"
+          ]
+        },
+        "database": {
+          "type": "string"
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "shard": {
+          "enum": [
+            "none",
+            "prefix"
+          ]
+        },
+        "credentials": {
+          "enum": [
+            "iam",
+            "secret"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "serverless_database",
+                  "database"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "external_id",
+              "engine",
+              "method",
+              "database",
+              "credentials"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "bucket"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "exclude",
+              "shard"
+            ]
+          }
+        }
+      ]
+    },
+    "skipped": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "reason"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/ulid"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "app_backup_bucket",
+            "repository",
+            "state",
+            "malware",
+            "edge_storage",
+            "customer_excluded",
+            "shared_elsewhere",
+            "cache",
+            "no_export_api"
+          ]
+        }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "required": [
+        "id",
+        "role",
+        "kind",
+        "region",
+        "endpoint",
+        "bucket",
+        "prefix",
+        "path_style",
+        "lock",
+        "retention"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/ulid"
+        },
+        "role": {
+          "enum": [
+            "primary",
+            "secondary"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "scaleway",
+            "bunny",
+            "s3"
+          ]
+        },
+        "region": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        },
+        "bucket": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 63
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "path_style": {
+          "type": "boolean"
+        },
+        "lock": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "mode",
+                "days"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "governance",
+                    "compliance"
+                  ]
+                },
+                "days": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          ]
+        },
+        "retention": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/retention"
+            }
+          ]
+        }
+      }
+    },
+    "schedule": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "at"
+          ],
+          "properties": {
+            "kind": {
+              "const": "daily"
+            },
+            "at": {
+              "type": "string",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "minute"
+          ],
+          "properties": {
+            "kind": {
+              "const": "hourly"
+            },
+            "minute": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 59
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "expression"
+          ],
+          "properties": {
+            "kind": {
+              "const": "cron"
+            },
+            "expression": {
+              "type": "string",
+              "minLength": 9
+            }
+          }
+        }
+      ]
+    }
+  }
+}

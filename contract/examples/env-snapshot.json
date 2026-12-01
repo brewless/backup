@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "written_at": "2026-12-01T16:40:00Z",
+  "trigger": "release",
+  "manifest": "organisation: coding-agency\napplication: privasearch\n",
+  "manifest_hash": "sha256:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+  "settings": {
+    "region": "fr-par",
+    "framework": "laravel",
+    "php": "8.4",
+    "sizing": {
+      "web": {
+        "min": 0,
+        "max": 5,
+        "memory": 512,
+        "cpu": 500
+      }
+    },
+    "crons": [],
+    "workers": [],
+    "realtime": null
+  },
+  "resources": [
+    {
+      "kind": "serverless_database",
+      "name": "privasearch-production",
+      "region": "fr-par",
+      "desired": {
+        "engine_version": "16",
+        "cpu_min": 0,
+        "cpu_max": 4
+      }
+    }
+  ],
+  "release": {
+    "id": "01m8nx5hntv3b8r0nxvk957mt2",
+    "git_sha": "40f13e10683f",
+    "image": "rg.fr-par.scw.cloud/brewless-1f116b86/privasearch@sha256:abababababababababababababababababababababababababababababababab"
+  },
+  "dns": [
+    {
+      "zone": "privasearch.eu",
+      "name": "@",
+      "type": "CNAME",
+      "value": "privasearch.b-cdn.net",
+      "ttl": 300
+    }
+  ],
+  "edge": {
+    "pull_zone": "privasearch-production",
+    "hostnames": [
+      "privasearch.eu"
+    ],
+    "settings": {
+      "cache": "365d"
+    }
+  },
+  "secret": {
+    "id": "c5a0e7d2-1111-4222-8333-944455556666",
+    "name": "privasearch-production-env",
+    "revision": 14,
+    "keys": [
+      "APP_KEY",
+      "DB_PASSWORD",
+      "MAIL_PASSWORD"
+    ]
+  }
+}

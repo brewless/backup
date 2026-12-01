@@ -1,0 +1,505 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://brewless.eu/schemas/backups/report.schema.json",
+  "title": "Webhook report",
+  "description": "POST body to /webhooks/backup/{organisation}/{environment}, signed X-Brewless-Signature: sha256=HMAC(secret, timestamp + '.' + body). Never object keys, values or keys.",
+  "type": "object",
+  "required": [
+    "version",
+    "event",
+    "environment",
+    "run_id",
+    "at",
+    "data"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "event": {
+      "enum": [
+        "run.started",
+        "run.finished",
+        "run.refused",
+        "destination.tested",
+        "restore.finished",
+        "key.handover",
+        "key.removed"
+      ]
+    },
+    "environment": {
+      "$ref": "#/definitions/ulid"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "at": {
+      "$ref": "#/definitions/time"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "definitions": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "config",
+                "plan",
+                "secret_missing",
+                "source_unreachable",
+                "source_denied",
+                "export_failed",
+                "export_timeout",
+                "dump_failed",
+                "destination_unreachable",
+                "destination_denied",
+                "destination_full",
+                "lock_failed",
+                "check_failed",
+                "copy_failed",
+                "deadline",
+                "abandoned",
+                "internal"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 1000
+            }
+          }
+        }
+      ]
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "status",
+        "snapshot_ids",
+        "bytes_read",
+        "bytes_added",
+        "started_at",
+        "finished_at",
+        "error"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/ulid"
+        },
+        "kind": {
+          "enum": [
+            "serverless_database",
+            "database",
+            "bucket",
+            "config"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "successful",
+            "failed",
+            "skipped"
+          ]
+        },
+        "snapshot_ids": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "bytes_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fallback": {
+          "enum": [
+            null,
+            "dump"
+          ]
+        },
+        "started_at": {
+          "$ref": "#/definitions/time"
+        },
+        "finished_at": {
+          "$ref": "#/definitions/time"
+        },
+        "error": {
+          "$ref": "#/definitions/error"
+        }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "required": [
+        "id",
+        "status",
+        "repository_id",
+        "repository_bytes",
+        "bytes_added",
+        "copied",
+        "checked",
+        "forgotten",
+        "error"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/ulid"
+        },
+        "status": {
+          "enum": [
+            "successful",
+            "partial",
+            "failed",
+            "skipped"
+          ]
+        },
+        "repository_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "bytes_added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "copied": {
+          "type": "boolean"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "forgotten": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "$ref": "#/definitions/error"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "run.started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "command",
+              "trigger",
+              "runner",
+              "job_run_id"
+            ],
+            "properties": {
+              "command": {
+                "enum": [
+                  "backup",
+                  "maintain",
+                  "run"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "schedule",
+                  "manual",
+                  "cli",
+                  "rollout"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "run.finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "command",
+              "status",
+              "started_at",
+              "finished_at",
+              "items",
+              "destinations",
+              "kit_hash",
+              "error"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "successful",
+                  "partial",
+                  "failed"
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/item"
+                }
+              },
+              "destinations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/destination"
+                }
+              },
+              "kit_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "run.refused"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "command",
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "enum": [
+                  "overlap",
+                  "wrong_environment",
+                  "version_too_new",
+                  "expired_request"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "destination.tested"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "destination",
+              "ok",
+              "capabilities",
+              "error"
+            ],
+            "properties": {
+              "destination": {
+                "$ref": "#/definitions/ulid"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "capabilities": {
+                "type": "object",
+                "required": [
+                  "put",
+                  "get",
+                  "list",
+                  "delete",
+                  "versioning",
+                  "object_lock",
+                  "lock_mode",
+                  "multipart"
+                ]
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "restore.finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "status",
+              "target",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "failed"
+                ]
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "key.handover"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "ciphertext",
+              "algorithm",
+              "key_ids"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "ciphertext": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "minLength": 100
+              },
+              "algorithm": {
+                "const": "RSA-OAEP-256"
+              },
+              "key_ids": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "key.removed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "key_ids",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

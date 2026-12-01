@@ -1,0 +1,232 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://brewless.eu/schemas/backups/recovery.schema.json",
+  "title": "Recovery Kit metadata",
+  "description": "Written by the runner next to the repository at every destination after each successful run. Never holds a key or a password.",
+  "type": "object",
+  "required": [
+    "version",
+    "layout",
+    "written_at",
+    "runner",
+    "organisation",
+    "application",
+    "environment",
+    "environment_slug",
+    "repositories",
+    "points",
+    "databases",
+    "buckets",
+    "configuration",
+    "not_included",
+    "tools"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "layout": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "written_at": {
+      "$ref": "#/definitions/time"
+    },
+    "runner": {
+      "type": "string"
+    },
+    "organisation": {
+      "type": "string"
+    },
+    "application": {
+      "type": "string"
+    },
+    "environment": {
+      "$ref": "#/definitions/ulid"
+    },
+    "environment_slug": {
+      "type": "string"
+    },
+    "repositories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "destination",
+          "role",
+          "kind",
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "repository_id",
+          "format",
+          "immutable"
+        ],
+        "properties": {
+          "destination": {
+            "$ref": "#/definitions/ulid"
+          },
+          "role": {
+            "enum": [
+              "primary",
+              "secondary"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "scaleway",
+              "bunny",
+              "s3"
+            ]
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "repository_id": {
+            "type": "string"
+          },
+          "format": {
+            "const": 2
+          },
+          "immutable": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "enum": [
+                  "governance",
+                  "compliance"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "at",
+          "pinned",
+          "snapshots"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "at": {
+            "$ref": "#/definitions/time"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "git_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "item",
+                "kind",
+                "name",
+                "id"
+              ],
+              "properties": {
+                "part": {
+                  "enum": [
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "databases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "engine",
+          "server_version",
+          "extensions",
+          "bytes"
+        ]
+      }
+    },
+    "buckets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "region",
+          "manifest"
+        ]
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "required": [
+        "manifest_hash",
+        "secrets_included"
+      ],
+      "properties": {
+        "secrets_included": {
+          "type": "boolean"
+        }
+      }
+    },
+    "not_included": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "reason"
+        ]
+      }
+    },
+    "tools": {
+      "type": "object",
+      "required": [
+        "restic",
+        "rclone",
+        "pg_restore"
+      ]
+    }
+  },
+  "definitions": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

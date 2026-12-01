@@ -1,0 +1,244 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://brewless.eu/schemas/backups/request.schema.json",
+  "title": "Request to the runner",
+  "description": "Written by the control plane to <state bucket>/<environment>/requests/<id>.json before it starts the run job.",
+  "type": "object",
+  "required": [
+    "version",
+    "id",
+    "environment",
+    "kind",
+    "written_at",
+    "expires_at"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/definitions/ulid"
+    },
+    "environment": {
+      "$ref": "#/definitions/ulid"
+    },
+    "kind": {
+      "enum": [
+        "restore",
+        "dump",
+        "test-destination",
+        "recovery-key",
+        "remove-key"
+      ]
+    },
+    "written_at": {
+      "$ref": "#/definitions/time"
+    },
+    "expires_at": {
+      "$ref": "#/definitions/time"
+    },
+    "restore": {
+      "type": "object",
+      "required": [
+        "point",
+        "destination",
+        "item",
+        "paths",
+        "target",
+        "overwrite"
+      ],
+      "properties": {
+        "point": {
+          "type": "string",
+          "pattern": "^run:.+"
+        },
+        "destination": {
+          "$ref": "#/definitions/ulid"
+        },
+        "item": {
+          "$ref": "#/definitions/ulid"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "external_id": {
+              "type": "string"
+            },
+            "credentials": {
+              "enum": [
+                "iam",
+                "secret"
+              ]
+            }
+          }
+        },
+        "overwrite": {
+          "type": "boolean"
+        }
+      }
+    },
+    "dump": {
+      "type": "object",
+      "required": [
+        "point",
+        "destination",
+        "item",
+        "path",
+        "upload"
+      ],
+      "properties": {
+        "upload": {
+          "type": "object",
+          "required": [
+            "bucket",
+            "key",
+            "expires_at"
+          ]
+        }
+      }
+    },
+    "test_destination": {
+      "type": "object",
+      "required": [
+        "destination"
+      ],
+      "properties": {
+        "destination": {
+          "$ref": "#/definitions/ulid"
+        }
+      }
+    },
+    "recovery_key": {
+      "type": "object",
+      "required": [
+        "public_key",
+        "replaces"
+      ],
+      "properties": {
+        "public_key": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "minLength": 300
+        },
+        "replaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "remove_key": {
+      "type": "object",
+      "required": [
+        "key_ids"
+      ],
+      "properties": {
+        "key_ids": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "restore"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "restore"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "dump"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "dump"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "test-destination"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "test_destination"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "recovery-key"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "recovery_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "remove-key"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "remove_key"
+        ]
+      }
+    }
+  ]
+}

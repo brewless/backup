@@ -1,0 +1,188 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://brewless.eu/schemas/backups/env-snapshot.schema.json",
+  "title": "Configuration snapshot",
+  "description": "Written by the control plane to <state bucket>/<environment>/env-snapshot.json. Key names only; never a secret value.",
+  "type": "object",
+  "required": [
+    "version",
+    "environment",
+    "written_at",
+    "trigger",
+    "manifest",
+    "manifest_hash",
+    "settings",
+    "resources",
+    "release",
+    "dns",
+    "edge",
+    "secret"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "environment": {
+      "$ref": "#/definitions/ulid"
+    },
+    "written_at": {
+      "$ref": "#/definitions/time"
+    },
+    "trigger": {
+      "enum": [
+        "enabled",
+        "manifest",
+        "release",
+        "dns",
+        "edge",
+        "policy",
+        "destination"
+      ]
+    },
+    "manifest": {
+      "type": "string"
+    },
+    "manifest_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "settings": {
+      "type": "object",
+      "required": [
+        "region",
+        "framework"
+      ]
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "region",
+          "desired"
+        ]
+      }
+    },
+    "release": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "git_sha",
+            "image"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/ulid"
+            },
+            "git_sha": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{7,40}$"
+            },
+            "image": {
+              "type": "string",
+              "pattern": "@sha256:[0-9a-f]{64}$"
+            }
+          }
+        }
+      ]
+    },
+    "dns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "zone",
+          "name",
+          "type",
+          "value",
+          "ttl"
+        ]
+      }
+    },
+    "edge": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "pull_zone",
+            "hostnames"
+          ]
+        }
+      ]
+    },
+    "secret": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "revision",
+            "keys"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "keys": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              }
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "values"
+                ]
+              },
+              {
+                "required": [
+                  "value"
+                ]
+              },
+              {
+                "required": [
+                  "dotenv"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "definitions": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

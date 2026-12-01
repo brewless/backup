@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "layout": 1,
+  "written_at": "2026-12-01T02:41:12Z",
+  "runner": "1.0.0",
+  "organisation": "coding-agency",
+  "application": "privasearch",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "environment_slug": "production",
+  "repositories": [
+    {
+      "destination": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+      "role": "primary",
+      "kind": "scaleway",
+      "endpoint": "https://s3.nl-ams.scw.cloud",
+      "region": "nl-ams",
+      "bucket": "brewless-backups-1f116b86341d-a1xnm9v2e1",
+      "prefix": "repo",
+      "repository_id": "c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2c1d2",
+      "format": 2,
+      "immutable": "governance"
+    },
+    {
+      "destination": "01m9a2b3c4d5e6f7g8h9j0k1m3",
+      "role": "secondary",
+      "kind": "bunny",
+      "endpoint": "https://storage.bunnycdn.com",
+      "region": "de",
+      "bucket": "coding-agency-backups",
+      "prefix": "privasearch-production",
+      "repository_id": "e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4e3f4",
+      "format": 2,
+      "immutable": null
+    }
+  ],
+  "points": [
+    {
+      "run_id": "59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+      "at": "2026-12-01T02:41:12Z",
+      "pinned": false,
+      "git_sha": "40f13e10683f",
+      "snapshots": [
+        {
+          "item": "01m50050fz9g3ap6az4zajqk2m",
+          "kind": "serverless_database",
+          "name": "privasearch-production",
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "part": "data"
+        },
+        {
+          "item": "01m50050fz9g3ap6az4zajqk2m",
+          "kind": "serverless_database",
+          "name": "privasearch-production",
+          "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "part": "meta"
+        }
+      ]
+    }
+  ],
+  "databases": [
+    {
+      "name": "privasearch-production",
+      "engine": "postgresql",
+      "server_version": "16.4",
+      "extensions": [
+        {
+          "name": "vector",
+          "version": "0.8.0"
+        }
+      ],
+      "bytes": 5368709120
+    }
+  ],
+  "buckets": [
+    {
+      "name": "privasearch-production-originals",
+      "region": "fr-par",
+      "manifest": "manifest/privasearch-production-originals.jsonl"
+    }
+  ],
+  "configuration": {
+    "manifest_hash": "sha256:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+    "secrets_included": true
+  },
+  "not_included": [
+    {
+      "name": "privasearch-production-backups",
+      "reason": "app_backup_bucket"
+    }
+  ],
+  "tools": {
+    "restic": "0.20.0",
+    "rclone": "1.76.0",
+    "pg_restore": "17.2"
+  }
+}

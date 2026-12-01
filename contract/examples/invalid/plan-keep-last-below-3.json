@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "organisation": "coding-agency",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "application": "privasearch",
+  "environment_slug": "production",
+  "region": "fr-par",
+  "written_at": "2026-12-01T16:40:00Z",
+  "enabled": true,
+  "timezone": "Europe/Amsterdam",
+  "schedule": {
+    "kind": "daily",
+    "at": "03:30"
+  },
+  "retention": {
+    "last": 2,
+    "daily": 30
+  },
+  "secrets": true,
+  "items": [
+    {
+      "id": "01m50050fz9g3ap6az4zajqk2m",
+      "kind": "serverless_database",
+      "name": "privasearch-production",
+      "region": "fr-par",
+      "external_id": "cdfa5f33-a29f-457f-bf7b-5472ccc8b715",
+      "engine": "postgresql",
+      "method": "native_export",
+      "database": "privasearch",
+      "credentials": "iam"
+    },
+    {
+      "id": "01m50050579g055r4snsctw2fz",
+      "kind": "bucket",
+      "name": "privasearch-production-originals",
+      "region": "fr-par",
+      "exclude": [
+        "cache/",
+        "*.tmp"
+      ],
+      "shard": "none"
+    }
+  ],
+  "excluded": [
+    {
+      "id": "01m5ncp1ecmh2emx27tcfg9djz",
+      "kind": "bucket",
+      "name": "privasearch-production-backups",
+      "reason": "app_backup_bucket"
+    }
+  ],
+  "unsupported": [],
+  "destinations": [
+    {
+      "id": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+      "role": "primary",
+      "kind": "scaleway",
+      "region": "nl-ams",
+      "endpoint": "https://s3.nl-ams.scw.cloud",
+      "bucket": "brewless-backups-1f116b86341d-a1xnm9v2e1",
+      "prefix": "repo",
+      "path_style": false,
+      "lock": {
+        "mode": "governance",
+        "days": 37
+      },
+      "retention": null
+    },
+    {
+      "id": "01m9a2b3c4d5e6f7g8h9j0k1m3",
+      "role": "secondary",
+      "kind": "bunny",
+      "region": "de",
+      "endpoint": "https://storage.bunnycdn.com",
+      "bucket": "coding-agency-backups",
+      "prefix": "privasearch-production",
+      "path_style": true,
+      "lock": null,
+      "retention": {
+        "last": 3,
+        "monthly": 12
+      }
+    }
+  ],
+  "limits": {
+    "run_seconds": 79200,
+    "check_subset_percent": 1,
+    "full_check_day": 1
+  }
+}
