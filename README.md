@@ -74,7 +74,7 @@ brewless-backup recover --kit recovery.json bucket app-files --to s3://new-bucke
 brewless-backup recover --kit recovery.json config --target-dir ./config
 ```
 
-`RECOVERY.md` gives the same steps with plain `restic` and `rclone`. Repository layout and versions are in [docs/layout.md](docs/layout.md).
+`RECOVERY.md` gives the same steps with plain `restic` and `rclone`. Repository layout and versions are in [docs/layout.md](docs/layout.md). Duration and memory for large buckets are in [docs/measurements.md](docs/measurements.md).
 
 ## Development
 
