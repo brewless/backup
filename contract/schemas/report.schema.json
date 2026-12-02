@@ -165,6 +165,58 @@
         },
         "error": {
           "$ref": "#/definitions/error"
+        },
+        "databases": {
+          "type": "array",
+          "description": "Only for an item with databases all: one entry per logical database the runner exported or tried to.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "status",
+              "snapshot_ids",
+              "bytes_read",
+              "bytes_added",
+              "error"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "failed"
+                ]
+              },
+              "snapshot_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "bytes_read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bytes_added": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fallback": {
+                "enum": [
+                  null,
+                  "dump"
+                ]
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       }
     },

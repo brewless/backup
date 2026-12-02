@@ -77,6 +77,61 @@
         "started_at": "2026-12-01T02:30:05Z",
         "finished_at": "2026-12-01T02:35:00Z",
         "error": null
+      },
+      {
+        "id": "01m50050fz9g3ap6az4zajqk3n",
+        "kind": "database",
+        "name": "shop-postgres",
+        "status": "failed",
+        "snapshot_ids": {
+          "01m9a2b3c4d5e6f7g8h9j0k1m2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "bytes_read": 3000,
+        "bytes_added": 300,
+        "files": 4,
+        "fallback": null,
+        "started_at": "2026-12-01T02:35:00Z",
+        "finished_at": "2026-12-01T02:40:00Z",
+        "error": {
+          "code": "source_denied",
+          "message": "1 of 3 databases failed: tenant_acme"
+        },
+        "databases": [
+          {
+            "name": "shop",
+            "status": "successful",
+            "snapshot_ids": {
+              "01m9a2b3c4d5e6f7g8h9j0k1m2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "bytes_read": 2000,
+            "bytes_added": 200,
+            "fallback": null,
+            "error": null
+          },
+          {
+            "name": "tenant_coding_agency",
+            "status": "successful",
+            "snapshot_ids": {
+              "01m9a2b3c4d5e6f7g8h9j0k1m2": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "bytes_read": 1000,
+            "bytes_added": 100,
+            "fallback": "dump",
+            "error": null
+          },
+          {
+            "name": "tenant_acme",
+            "status": "failed",
+            "snapshot_ids": {},
+            "bytes_read": 0,
+            "bytes_added": 0,
+            "fallback": null,
+            "error": {
+              "code": "source_denied",
+              "message": "permission denied for database tenant_acme"
+            }
+          }
+        ]
       }
     ],
     "destinations": [
