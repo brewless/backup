@@ -161,15 +161,6 @@ func (r *Runner) maintenanceUp(ctx context.Context, c *consistent, reason string
 	r.log().Info("application out of maintenance mode", "reason", reason, "seconds", c.result.Seconds)
 }
 
-// consistentAbort brings the application back when a run ends early.
-func (r *Runner) consistentAbort(ctx context.Context, fin *contract.RunFinished) {
-	if r.consist == nil {
-		return
-	}
-	r.maintenanceUp(ctx, r.consist, "failed")
-	fin.Maintenance = r.consist.outcome()
-}
-
 type maintenanceAnswer struct {
 	Maintenance string `json:"maintenance"`
 	Reason      string `json:"reason"`
