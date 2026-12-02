@@ -79,6 +79,10 @@ func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
 		rep := r.dump(ctx, req)
 		extra = append(extra, r.report(contract.EventRestoreFinished, rep))
 		status, runErr = rep.Status, rep.Error
+	case contract.RequestRestoreTest:
+		rep := r.restoreTest(ctx, req)
+		extra = append(extra, r.report(contract.EventRestoreTested, rep))
+		status, runErr = rep.Status, rep.Error
 	case contract.RequestTestDestination:
 		rep := r.testDestination(ctx, req.TestDestination.Destination)
 		extra = append(extra, r.report(contract.EventDestinationTested, rep))
@@ -402,28 +406,80 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 		r.log().Error("restore failed", "error", out.Error.Message)
 		return out
 	}
+	dump, err := r.readDump(ctx, repo, snaps, item)
+	if err != nil {
+		return fail(contract.ErrPlan, err)
+	}
+	t := rq.Target
+	conn, code, err := r.targetConn(ctx, t, item, dump.Engine)
+	if err != nil {
+		return fail(code, err)
+	}
+	if rq.Overwrite {
+		// A fresh snapshot of the target before anything is written to it.
+		r.log().Info("overwrite: taking a snapshot of the target first", "target", t.Name)
+		tags := []string{"bb", "env:" + r.Env.Environment, "run:" + r.RunID, "item:" + rq.Item, "kind:database", "part:data", "pre-restore"}
+		var cmd []string
+		var env []string
+		if dump.Engine == "mysql" {
+			cmd, env = db.MariaDBDumpCommand(conn), db.MySQLEnv(conn)
+		} else {
+			cmd, env = db.PGDumpCommand(db.FormatPlain), db.PGEnv(conn)
+		}
+		if _, err := repo.BackupCommand(ctx, "db/"+t.Name+".pre-restore.sql", tags, env, cmd...); err != nil {
+			return fail(contract.ErrDumpFailed, fmt.Errorf("snapshot of the target before overwriting: %w", err))
+		}
+	}
+	n, code, err := r.loadDump(ctx, repo, dump, conn)
+	if err != nil {
+		return fail(code, err)
+	}
+	out.Bytes = n
+	out.Objects = 1
+	out.Status = contract.StatusSuccessful
+	r.log().Info("database restored", "target", t.Name, "bytes", n)
+	return out
+}
+
+// dbDump is a database of a recovery point: its data snapshot, and the
+// meta written next to it when there is one.
+type dbDump struct {
+	Data    *restic.Snapshot
+	Name    string
+	Engine  string
+	Meta    db.Meta
+	HasMeta bool
+}
+
+// readDump finds the data snapshot of a database in the point's snapshots
+// and reads its meta. The engine is the plan item's, else the meta's, else
+// PostgreSQL.
+func (r *Runner) readDump(ctx context.Context, repo *restic.Repo, snaps []restic.Snapshot, item contract.Item) (dbDump, error) {
 	data := find(snaps, "part", "data")
 	if data == nil {
-		return fail(contract.ErrPlan, errors.New("the recovery point has no data snapshot for this database"))
+		return dbDump{}, errors.New("the recovery point has no data snapshot for this database")
 	}
-	name := nameOf(*data)
-	engine := item.Engine
-	var meta db.Meta
+	d := dbDump{Data: data, Name: nameOf(*data), Engine: item.Engine}
 	if m := find(snaps, "part", "meta"); m != nil {
 		var buf bytes.Buffer
-		if err := repo.Dump(ctx, m.ID, "/db/"+name+".meta.json", &buf, false); err == nil {
-			_ = jsonUnmarshal(buf.Bytes(), &meta)
-			if engine == "" {
-				engine = meta.Engine
+		if err := repo.Dump(ctx, m.ID, "/db/"+d.Name+".meta.json", &buf, false); err == nil {
+			if jsonUnmarshal(buf.Bytes(), &d.Meta) == nil {
+				d.HasMeta = true
+			}
+			if d.Engine == "" {
+				d.Engine = d.Meta.Engine
 			}
 		}
 	}
-	if engine == "" {
-		engine = "postgresql"
+	if d.Engine == "" {
+		d.Engine = "postgresql"
 	}
-	t := rq.Target
-	// The target's secret is mounted by the target's own id.
-	id := t.ID
+	return d, nil
+}
+
+// targetConn signs in to a restore target: as the application from the
+// environment's secret, or as the target's own credentials (iam, secret).
+func (r *Runner) targetConn(ctx context.Context, t contract.Target, item contract.Item, engine string) (db.Conn, string, error) {
 	region := t.Region
 	if region == "" {
 		region = item.Region
@@ -448,64 +504,57 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 	if creds == "environment" {
 		conn, err = r.environmentConn(ctx, t, region, database, engine)
 	} else {
-		conn, err = r.dbConn(ctx, id, connKind, region, t.ExternalID, creds, database, engine)
+		// The target's secret is mounted by the target's own id.
+		conn, err = r.dbConn(ctx, t.ID, connKind, region, t.ExternalID, creds, database, engine)
 	}
 	if err != nil {
 		code := contract.ErrSourceUnreachable
 		if errors.Is(err, errSecret) {
 			code = contract.ErrSecretMissing
 		}
-		return fail(code, err)
+		return conn, code, err
 	}
-	if rq.Overwrite {
-		// A fresh snapshot of the target before anything is written to it.
-		r.log().Info("overwrite: taking a snapshot of the target first", "target", t.Name)
-		tags := []string{"bb", "env:" + r.Env.Environment, "run:" + r.RunID, "item:" + rq.Item, "kind:database", "part:data", "pre-restore"}
-		var cmd []string
-		var env []string
-		if engine == "mysql" {
-			cmd, env = db.MariaDBDumpCommand(conn), db.MySQLEnv(conn)
-		} else {
-			cmd, env = db.PGDumpCommand(db.FormatPlain), db.PGEnv(conn)
-		}
-		if _, err := repo.BackupCommand(ctx, "db/"+t.Name+".pre-restore.sql", tags, env, cmd...); err != nil {
-			return fail(contract.ErrDumpFailed, fmt.Errorf("snapshot of the target before overwriting: %w", err))
-		}
-	}
+	return conn, "", nil
+}
+
+// loadDump streams a dump into a target that is signed in to, and returns
+// the bytes it wrote. PostgreSQL: the meta's extensions first, then one
+// transaction with the dump's SETs made local to it (see
+// db.SessionLocalWriter): nothing leaks into pooled sessions, and a failed
+// load leaves the target as it was.
+func (r *Runner) loadDump(ctx context.Context, repo *restic.Repo, dump dbDump, conn db.Conn) (int64, string, error) {
+	engine := dump.Engine
 	if engine == "postgresql" {
 		v, err := targetPGVersion(ctx, conn)
-		if err == nil && meta.ServerVersion != "" && majorOf(v) < majorOf(meta.ServerVersion) {
-			r.log().Warn("the target's PostgreSQL is older than the source's", "target_version", v, "source_version", meta.ServerVersion)
+		if err == nil && dump.Meta.ServerVersion != "" && majorOf(v) < majorOf(dump.Meta.ServerVersion) {
+			r.log().Warn("the target's PostgreSQL is older than the source's", "target_version", v, "source_version", dump.Meta.ServerVersion)
 		}
-		for _, e := range meta.Extensions {
-			if _, err := runSQL(ctx, conn, `CREATE EXTENSION IF NOT EXISTS "`+strings.ReplaceAll(e.Name, `"`, `""`)+`"`); err != nil {
+		for _, e := range dump.Meta.Extensions {
+			if _, err := runSQL(ctx, conn, `CREATE EXTENSION IF NOT EXISTS `+quoteIdent(e.Name)); err != nil {
 				r.log().Warn("could not create an extension before the restore", "extension", e.Name, "error", err.Error())
 			}
 		}
 	}
-	// Stream the dump into the target.
 	var cmd *exec.Cmd
 	if engine == "mysql" {
 		cmd = exec.CommandContext(ctx, "mariadb", append(db.MySQLArgs(conn), conn.Database)...)
 		cmd.Env = append(restrictedEnv(), db.MySQLEnv(conn)...)
 	} else {
-		// One transaction, with the dump's SETs made local to it (see
-		// db.SessionLocalWriter): nothing leaks into pooled sessions, and a
-		// failed restore leaves the target as it was.
 		cmd = exec.CommandContext(ctx, "psql", "--no-psqlrc", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction")
 		cmd.Env = append(restrictedEnv(), db.PGEnv(conn)...)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return fail(contract.ErrInternal, err)
+		return 0, contract.ErrInternal, err
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.Stdout = io.Discard
 	if err := cmd.Start(); err != nil {
-		return fail(contract.ErrInternal, err)
+		return 0, contract.ErrInternal, err
 	}
 	cw := &counter{w: stdin}
+	data := dump.Data
 	var dumpErr error
 	if engine == "mysql" {
 		dumpErr = repo.Dump(ctx, data.ID, "/"+restic.LayoutPath(data.Paths[0]), cw, false)
@@ -519,17 +568,16 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 	stdin.Close()
 	waitErr := cmd.Wait()
 	if dumpErr != nil {
-		return fail(classifyDest(dumpErr, contract.ErrInternal), dumpErr)
+		return cw.n, classifyDest(dumpErr, contract.ErrInternal), dumpErr
 	}
 	if waitErr != nil {
-		return fail(contract.ErrDumpFailed, fmt.Errorf("loading into the target: %w: %s", waitErr, scrub.Default.String(lastLines(stderr.String(), 5))))
+		return cw.n, contract.ErrDumpFailed, fmt.Errorf("loading into the target: %w: %s", waitErr, scrub.Default.String(lastLines(stderr.String(), 5)))
 	}
-	out.Bytes = cw.n
-	out.Objects = 1
-	out.Status = contract.StatusSuccessful
-	r.log().Info("database restored", "target", t.Name, "bytes", cw.n)
-	return out
+	return cw.n, "", nil
 }
+
+// quoteIdent quotes a PostgreSQL identifier.
+func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 // EnvironmentSSLMode is the sslmode of a credentials environment sign-in;
 // only BB_DEV_DB_SSLMODE changes it.

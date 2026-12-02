@@ -40,7 +40,7 @@ From the research in BL-388 §4.2 and §10. Phase 0 did not measure these (ADR 0
 | Runner key, second copy (v2, BL-401) | Secret `brewless-backup-<app>-<env>` under the same path `/brewless-backup-key/<app>-<env>/`, made by the control plane with one blank version; every `backup` run writes the key there when the copy is blank or another key | The environment's project, Secret Manager of the primary repository's region (fr-par → nl-ams; nl-ams, pl-waw, it-mil → fr-par), only with `runner_key_mirror` in the plan |
 | Prune application key | Secrets `brewless-backup-<app>-<env>-prune-access-key` and `-prune-secret-key`, under the path `/brewless-backup-prune/<app>-<env>/` | Same. A path outside `/brewless-backup/`, so neither the runner's nor the restore's Secret Manager condition reaches it; mounted only in the `…-maintain` job |
 | Webhook secret | Secret `brewless-backup-<app>-<env>-webhook` | Same |
-| Credentials of a secondary destination | Secret `brewless-backup-dest-<destination ULID>` | Same; the control plane only holds the reference |
+| Credentials of a secondary destination | Secrets `brewless-backup-dest-<destination ULID>-access-key` and `-secret-key` | Same; the control plane only holds the reference. An environment set up after the destination was added gets them copied from another environment's Secret Manager during provisioning (step `destinations`): the control plane reads the values back for that moment only, in memory, and never stores or logs them. When no environment has them, the console asks for the key again. Removing the destination deletes them from every environment; the data in the destination's bucket stays |
 | Database user for backups (Managed PostgreSQL/MySQL) | Secret `brewless-backup-<app>-<env>-db-<item10>`, user `brewless_backup` with read-only rights, made by the control plane | Same. `<item10>` is the last 10 characters of the item's ULID. Serverless SQL needs none: the runner signs in through IAM |
 | Image | `rg.<region>.scw.cloud/<namespace>/brewless-backup@sha256:...` | Mirrored into the customer's registry namespace; the source is `ghcr.io/brewless/brewless-backup` pinned by digest in `config/brewless.php` (`backup.image`, `backup.image_digest`) |
 
@@ -58,7 +58,7 @@ The runner is `/usr/local/bin/brewless-backup`. It writes logs to stdout as JSON
 | --- | --- | --- |
 | `backup` | Job `…-backup`, on its cron triggers (the plan's schedule), and started by the control plane for "Back up now" | Reads `plan.json`, takes every item in order (databases first, then buckets, then the configuration snapshot) into the primary repository, checks the new snapshots, fills the secondaries with `restic copy`, rewrites the Recovery Kit on every destination, and reports. Initialises a repository and its runner key the first time. |
 | `maintain` | Job `…-maintain`, daily cron after the backup window, as the prune IAM application | Per destination: `forget` per item with that destination's policy, then on its weekly day (Sunday in the plan's timezone) `prune` and `check --read-data-subset` (on the monthly full-check day `check` reads everything). Started through the API with `args` (`maintain --request <id>`) it also handles the requests that delete repository files: `pin` and `unpin` (a tag change replaces snapshot files) and `remove-key` (`restic key remove` deletes `keys/<id>`). The daily cron runs at the backup's `at` plus 3 hours; for an hourly or cron schedule at 05:15 in the environment's timezone. Never in the same run as a backup. |
-| `run` | Job `…-run`, started only through the API with `args` | One-off work the control plane asks for: `test-destination`, `recovery-key`, `selftest`, and a restore with `overwrite: true` (it writes a pre-restore snapshot into the repository, which only the runner may do). |
+| `run` | Job `…-run`, started only through the API with `args` | One-off work the control plane asks for: `test-destination`, `recovery-key`, `rotate-key`, `selftest`, and a restore with `overwrite: true` (it writes a pre-restore snapshot into the repository, which only the runner may do). |
 | `run restore`, `run dump` | Job `…-restore`, started only through the API with `args`, as the restore IAM application | Every restore and download except an overwrite. A separate definition because a job's secrets (and so its identity) belong to the definition. |
 | `recover` | On a laptop, from the GitHub release or the image | The offline tool. Reads `recovery.json` and asks for the recovery key; needs nothing from Brewless. |
 
@@ -77,6 +77,7 @@ Exit codes: 0 success, 2 partial (at least one item failed), 3 failed, 4 refused
 | `BB_STATE_PREFIX` | plain | `<environment ULID>/` |
 | `BB_ACCESS_KEY`, `BB_SECRET_KEY` | Secret Manager | The key of the runner (or, for `run restore`, the restore) IAM application |
 | `BB_REPOSITORY_PASSWORD` | Secret Manager (`brewless-backup-<app>-<env>`), mounted as a file at `/secrets/repository` | The runner key. Blank on the very first run; `backup` then makes it (see "Keys") |
+| `BB_RUNNER_KEY_SECRET_ID` | Variable of the job definition | The id of the runner key secret (`brewless-backup-<app>-<env>`), which the control plane made and records in the setup. The runner reads (`AccessSecretVersion`) and adds versions (`CreateSecretVersion`) only by this id and never lists or searches secrets: a list names no secret, so the runner's Secret Manager condition refuses it (measured on the pilot, 2 December 2026: `GET /secrets?name=` gave 403). Whether an access by id passes the condition is checked on the pilot |
 | `BB_WEBHOOK_URL` | plain | `https://<central>/webhooks/backup/<organisation>/<environment>` |
 | `BB_WEBHOOK_SECRET` | Secret Manager | HMAC secret for the reports |
 | `BB_DEST_<ULID>_ACCESS_KEY`, `BB_DEST_<ULID>_SECRET_KEY` | Secret Manager | Credentials of each secondary destination, by the destination's ULID |
@@ -118,7 +119,7 @@ Private, versioned, with a lifecycle rule that expires `runs/` objects after 400
 | `env-snapshot.json` | control plane | The configuration snapshot. Schema `env-snapshot.schema.json` |
 | `status.json` | runner | The current state, with a heartbeat. Schema `status.schema.json` |
 | `runs/<run_id>.json` | runner | The full report of one run, the same `data` as the webhook's `run.finished`. Kept 400 days |
-| `requests/<request ULID>.json` | control plane | A restore, dump, destination test, recovery-key, remove-key, pin or unpin request (see below). Deleted by the job that handled it |
+| `requests/<request ULID>.json` | control plane | A restore, dump, destination test, recovery-key, rotate-key, remove-key, pin or unpin request (see below). Deleted by the job that handled it |
 | `handover/<request ULID>.json` | runner | The encrypted recovery key, until the control plane has it (see "Keys"). Deleted by the control plane after reading |
 | `kit/recovery.json`, `kit/RECOVERY.md` | runner | The latest Recovery Kit, the same files as at every destination; the console's kit download reads these |
 
@@ -261,11 +262,12 @@ Every report is `{"version": 1, "event", "environment", "run_id", "at", "data"}`
 | --- | --- | --- |
 | `run.started` | A run began | `{"command","trigger":"schedule"|"manual"|"cli"|"rollout","runner","job_run_id"}` |
 | `run.finished` | A run ended, also when it failed | `{"command","status","started_at","finished_at","items":[…],"destinations":[…],"kit_hash","error"}` (below) |
-| `run.refused` | The overlap guard, a plan for another environment, or a version too new | `{"command","reason","running_run_id","request"}`; `request` is set when the refused run was started for a request |
+| `run.refused` | The overlap guard, a plan for another environment, a version too new, an expired request, or a request the runner may not carry out (`invalid_request`: a `.` or `..` segment in a restore's `paths` or `prefix`) | `{"command","reason","running_run_id","request"}`; `reason` is `overlap`, `wrong_environment`, `version_too_new`, `expired_request` or `invalid_request`; `request` is set when the refused run was started for a request |
 | `destination.tested` | `run test-destination` ended | `{"destination","ok","capabilities":{"put","get","list","delete","versioning","object_lock","lock_mode","multipart"},"error"}` |
 | `restore.finished` | `run restore` or `run dump` ended | `{"request","status","target","bytes","objects","download":{"bucket","key","expires_at"},"variables":{"added","removed","changed","applied"},"error"}`; `variables` holds key names only |
 | `key.handover` | `run recovery-key` made and encrypted a recovery key | `{"request","ciphertext","algorithm":"RSA-OAEP-256","key_ids":{"<destination ULID>":"<restic key id>"}}` |
 | `key.removed` | `maintain --request` for a `remove-key` ended | `{"request","key_ids":{…},"error"}` |
+| `key.rotated` | `run rotate-key` ended | `{"request","key_ids":{"<destination ULID>":"<restic key id>"},"replaced_key_ids":{…},"revision","error"}`: on success the new key files, the old runner key's files and the runner key secret's new version; on a failure `replaced_key_ids` is empty, `revision` null, and `key_ids` lists the key files already added (see "Keys") |
 | `point.tagged` | `maintain --request` for a `pin` or `unpin` ended | `{"request","point","pinned","destinations":[…]}`, `destinations` a list of `{"id","status":"successful"|"failed","repository_id","repository_bytes","error"}`, the first fields of a `run.finished` destination. The control plane marks the point pinned or unpinned only when every destination is `successful` |
 
 `run.finished.data.status` is one of `successful`, `partial`, `failed`. `verifying` is a state in `status.json`, not a report; `overdue`, `restoring` and `restore_verified` are the control plane's own (BL-388 §5.8).
@@ -288,12 +290,12 @@ For anything other than a scheduled backup, the control plane writes `requests/<
              "overwrite": false}}
 ```
 
-`kind` is `restore`, `dump`, `test-destination`, `recovery-key`, `remove-key`, `pin` or `unpin`. `pin` and `unpin` carry `"pin": {"point": "run:<run_id>"}`; they and `remove-key` start the `…-maintain` job, the others `…-run` or `…-restore`.
+`kind` is `restore`, `dump`, `test-destination`, `recovery-key`, `rotate-key`, `remove-key`, `pin` or `unpin`. `rotate-key` carries `"rotate_key": {}` (no fields yet). `pin` and `unpin` carry `"pin": {"point": "run:<run_id>"}`; they and `remove-key` start the `…-maintain` job, the others `…-run` or `…-restore`.
 
 The restore `target`:
 - `id` (ULID, Brewless's own id of the target), `kind` (`bucket`, `serverless_database`, `managed_database`, `environment_variables`, `configuration`), `name`, `region`, `external_id`;
 - for a database, `database` and `credentials` as a plan item says them. For `secret` the control plane mounts the target's secret at `/secrets/db/<target id>` before it starts the run, as JSON `{"user","password","host","port","sslmode"}` (`host`, `port` and `sslmode` only for a Managed Database). With `environment` the runner signs in as the application's own user: it reads `DB_USERNAME` and `DB_PASSWORD` from the newest revision of the environment's secret (`target.secret`, its id) in the customer's account, and takes the host and port from the target (Serverless SQL by `external_id`; a Managed Database from `host` and `port`, which are not secret). The control plane never reads those values; the restore identity gets the same temporary `SecretManagerSecretAccess` on that secret as for a variables restore. `environment` is the default for a restore into a new database, so the restored data is owned by the application's user;
-- for a bucket, `prefix` (optional; restore under it). Into the bucket the files came from, the control plane always sends a prefix that ends in `restore-<request id>/`, so nothing that stands is written over; the runner writes nothing outside `prefix`. `.` and `..` segments in `paths` and `prefix` are refused.
+- for a bucket, `prefix` (optional; restore under it). Into the bucket the files came from, the control plane always sends a prefix that ends in `restore-<request id>/`, so nothing that stands is written over; the runner writes nothing outside `prefix` (it cleans each joined key and checks that it stays under the prefix). A `.` or `..` segment in `paths` or `prefix` makes the runner refuse the request (exit 4, `run.refused` with reason `invalid_request`) before it writes anything.
 
 Targets are Scaleway resources in the environment's project in v1. A bucket at another provider is a download or plain rclone from the Recovery Kit; the API refuses it as a target.
 
@@ -317,7 +319,12 @@ A database the restore makes inside a Managed Database instance grants privilege
   5. The command line (`brewless backup:recovery-key <env>`) does the same with a key pair it makes locally.
 
   A recovery key that is never confirmed is removed again after 24 hours by a `remove-key` request, so an unseen key never stays valid.
-- **Rotation of the runner key**: `restic key add` with a new password, `CreateSecretVersion`, then `restic key remove` of the old key id, per destination. The master key stays. Full rotation (a new master key) is `restic copy` to a new repository, v2 (BL-403).
+- **Rotation of the runner key** takes two requests, because adding a key file and writing the secret is the runner's work and removing a key file is the prune identity's (see "Identities"):
+  1. The control plane makes room under the secret's limit of 20 versions, writes a `rotate-key` request and starts `run`. The runner first checks that the runner key it was started with is still the secret's newest version; if not (another rotation since the job started) it stops with error `stale` and changes nothing. It then makes a new password (32 random bytes, base64), adds it with `restic key add` to every destination's repository, and only when every destination has it stores it with `CreateSecretVersion` as the secret's new version. It reports `key.rotated` with the new key ids, the replaced ones (the old runner key's file per destination) and the new version number. If `CreateSecretVersion` gives an error, the runner reads the newest version back: when that already is the new password (the answer was lost, not the write), the rotation counts as done.
+  2. On success the control plane writes a `remove-key` request for `replaced_key_ids` and starts `maintain --request` (prune identity, which mounts the secret's newest version, so it opens the repositories with the new key; it refuses to remove the key it opened with). Until then both passwords open every repository, so a job that mounted the old version before the rotation keeps working; the overlap guard keeps the remove-key from running while such a job runs.
+  3. On a failure nothing is replaced and the secret keeps its old version. Key files already added are in `key_ids`: their password lived only in that run's memory, so they open nothing, and the control plane removes them with a `remove-key` request.
+
+  The recovery key and the master key stay. Full rotation (a new master key) is `restic copy` to a new repository, v2 (BL-403).
 
 ## Retention and maintenance
 
@@ -375,3 +382,42 @@ The hourly scheduler (:05) compares per environment the expected runs (from the 
 ## Leaving
 
 Brewless never deletes a repository bucket, a state bucket or a recovery key because a subscription ended or an environment was detached. Detaching offers two choices: the jobs keep running on their own (their reports then fail silently, and the customer pays the provider), or Brewless removes the jobs and the IAM applications and leaves the buckets and secrets. Removing the buckets is the customer's own act at Scaleway.
+
+## Restore tests
+
+A backup is only as good as its last restore. An environment whose policy has `restore_test.enabled` gets a restore test once a month, on `restore_test.day` (1–28), and the console's "Test now" or `brewless backup:test <env>` start one by hand (BL-402, BL-388 §5.11). Everything sits behind the control plane's `brewless.backup.restore_tests.enabled`; off, nothing below happens.
+
+The control plane first estimates what the test costs (Serverless SQL compute and storage for the hours the test may take, the job's vCPU and memory seconds, and €0.01 per GB of the dump bytes in the Recovery Kit read across regions) and refuses above `restore_test.max_cost_cents` (default 200), naming the estimate. Then, per test:
+
+1. **Identity.** The restore identity's key, its right to write (as for a restore), and for the test only `ServerlessSQLDatabaseReadWrite`, so it can sign in to the temporary databases as itself (`credentials: "iam"`). Taken back when the test ends, however it ends.
+2. **Targets.** Per PostgreSQL item of the recovery point, a new Serverless SQL Database in `fr-par` named `brewless-restore-test-<env10>-<test10>` (`<test10>` the last 10 characters of the test's ULID; a second database of one test gets `-2`, `-3`). Nothing of the environment's own is a target: not its database, not its secret, not its buckets.
+3. **Request.** `requests/<test ULID>.json` with `kind: "restore-test"`; the job `…-restore` is started with `run restore-test --request <id>`, as the restore identity.
+4. **Report.** The runner reports `restore.tested`, then `run.finished`.
+5. **Cleanup.** The control plane deletes the temporary databases and takes the grants back, also when the test failed, timed out or was cancelled. The hourly check removes any Serverless SQL Database whose name starts with `brewless-restore-test-` and that is older than 6 hours, writes that to the audit trail, and mails the owners when it found one.
+
+```json
+{"version": 1, "id": "01mat...", "environment": "01m4zwek...", "kind": "restore-test",
+ "written_at": "...", "expires_at": "...",
+ "restore_test": {"point": "run:59ee...", "destination": "01m9aaa...",
+   "databases": [{"item": "01m5005...", "target": {"id": "01mat...", "kind": "serverless_database",
+                  "name": "brewless-restore-test-…", "region": "fr-par", "external_id": "…", "database": "brewless-restore-test-…", "credentials": "iam"},
+                  "expect_tables": ["migrations"], "row_tolerance_percent": 10, "row_minimum": 1000}],
+   "buckets": [{"item": "01m5006...", "sample": 20, "max_object_bytes": 104857600}]}}
+```
+
+- `databases[].target` is a restore target (see "Requests from the control plane") and must be a `serverless_database` with `credentials: "iam"`, `external_id` and `database`. `expect_tables` are tables that must exist after the load; the control plane's framework adapter names them (Laravel: `migrations`). `row_tolerance_percent` (0–100) is how far an exact `count(*)` may lie from the estimate in the dump's meta; tables whose estimate is below `row_minimum` are not compared, because an estimate of a small table means little.
+- `buckets[].sample` (1–100) is how many objects the runner reads back; `max_object_bytes` leaves larger objects out of the sample (0: no limit).
+
+The runner, per database: loads the dump into its target exactly as a restore does (one transaction, session `SET`s made local), then checks
+- `restore`: the load succeeded;
+- `tables`: every `expect_tables` entry and every table named in the meta's `rows` exists;
+- `rows`: per table whose meta estimate is at least `row_minimum`, the exact `count(*)` lies within `row_tolerance_percent` of the estimate;
+- `extensions`: every extension of the meta is in `pg_extension`.
+
+A MySQL item is reported `skipped` with reason `not_supported_yet`. Per bucket: it reads `manifest/<name>.jsonl` from the bucket's snapshot, picks up to `sample` objects at random (no larger than `max_object_bytes`), streams each with `restic dump` into a hasher (nothing is written to disk) and compares it: with the manifest's checksum where there is one; otherwise the MD5 with an ETag that is not a multipart ETag; otherwise only the size, with reason `size_only`. The `sample` check passes when every object read back matches.
+
+The runner never drops, deletes or overwrites anything: not the temporary databases (the control plane removes them), not a bucket object, not a snapshot.
+
+`restore.tested` data: `{"request","status","point","destination","items":[…],"error"}`. `status` is `successful` when every item passed or was skipped, `partial` when some failed, `failed` when all failed or the test could not start. An item: `{"id","kind","name","status":"passed"|"failed"|"skipped","checks":[…],"bytes","objects","seconds","error"}`; a check: `{"name":"restore"|"tables"|"rows"|"extensions"|"sample","status":"passed"|"failed"|"skipped","expected","actual","tables","reason"}`. `expected` and `actual` are counts (tables, rows, extensions or objects); `tables` names at most ten tables that failed the check. A restore test reports counts and table names only, never an object key or a row.
+
+The control plane records the test as a run of kind `restore_test` with status `restore_verified` (every item passed or was skipped), `partial` or `failed`, and keeps the checks with the test. The console shows "Restore checked" apart from a successful backup.

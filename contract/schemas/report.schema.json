@@ -25,7 +25,9 @@
         "restore.finished",
         "key.handover",
         "key.removed",
-        "point.tagged"
+        "key.rotated",
+        "point.tagged",
+        "restore.tested"
       ]
     },
     "environment": {
@@ -342,7 +344,8 @@
                   "overlap",
                   "wrong_environment",
                   "version_too_new",
-                  "expired_request"
+                  "expired_request",
+                  "invalid_request"
                 ]
               },
               "request": {
@@ -580,6 +583,58 @@
       "if": {
         "properties": {
           "event": {
+            "const": "key.rotated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "key_ids",
+              "replaced_key_ids",
+              "revision",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "key_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              },
+              "replaced_key_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
             "const": "point.tagged"
           }
         }
@@ -644,6 +699,164 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "restore.tested"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "status",
+              "point",
+              "destination",
+              "items",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "partial",
+                  "failed"
+                ]
+              },
+              "point": {
+                "type": "string",
+                "pattern": "^run:.+"
+              },
+              "destination": {
+                "$ref": "#/definitions/ulid"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "name",
+                    "status",
+                    "checks",
+                    "bytes",
+                    "objects",
+                    "seconds",
+                    "error"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "$ref": "#/definitions/ulid"
+                    },
+                    "kind": {
+                      "enum": [
+                        "serverless_database",
+                        "database",
+                        "bucket"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "passed",
+                        "failed",
+                        "skipped"
+                      ]
+                    },
+                    "checks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "status",
+                          "expected",
+                          "actual"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "enum": [
+                              "restore",
+                              "tables",
+                              "rows",
+                              "extensions",
+                              "sample"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "passed",
+                              "failed",
+                              "skipped"
+                            ]
+                          },
+                          "expected": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "actual": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "tables": {
+                            "type": "array",
+                            "maxItems": 10,
+                            "items": {
+                              "type": "string",
+                              "maxLength": 128
+                            }
+                          },
+                          "reason": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9_]{1,64}$"
+                          }
+                        }
+                      }
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "objects": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "seconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "error": {
+                      "$ref": "#/definitions/error"
+                    }
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/definitions/error"
               }
             }
           }

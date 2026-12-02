@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "event": "restore.tested",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "run_id": "7c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+  "at": "2026-12-02T09:20:00Z",
+  "data": {
+    "request": "01matq2r3s4t5v6w7x8y9z0a1b",
+    "status": "partial",
+    "point": "run:59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "destination": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+    "items": [
+      {
+        "id": "01m50050fz9g3ap6az4zajqk2m",
+        "kind": "serverless_database",
+        "name": "privasearch-production",
+        "status": "passed",
+        "checks": [
+          {
+            "name": "restore",
+            "status": "passed",
+            "expected": null,
+            "actual": null
+          },
+          {
+            "name": "tables",
+            "status": "passed",
+            "expected": 24,
+            "actual": 24
+          },
+          {
+            "name": "rows",
+            "status": "passed",
+            "expected": 9,
+            "actual": 9
+          },
+          {
+            "name": "extensions",
+            "status": "passed",
+            "expected": 2,
+            "actual": 2
+          }
+        ],
+        "bytes": 734003200,
+        "objects": 1,
+        "seconds": 412,
+        "error": null
+      },
+      {
+        "id": "01m50060fz9g3ap6az4zajqk2n",
+        "kind": "bucket",
+        "name": "privasearch-media",
+        "status": "failed",
+        "checks": [
+          {
+            "name": "sample",
+            "status": "failed",
+            "expected": 20,
+            "actual": 19,
+            "reason": "checksum",
+            "tables": [
+              "t0",
+              "t1",
+              "t2",
+              "t3",
+              "t4",
+              "t5",
+              "t6",
+              "t7",
+              "t8",
+              "t9",
+              "t10"
+            ]
+          }
+        ],
+        "bytes": 52428800,
+        "objects": 20,
+        "seconds": 31,
+        "error": {
+          "code": "check_failed",
+          "message": "1 of 20 objects read back differ from the manifest"
+        }
+      },
+      {
+        "id": "01m50070fz9g3ap6az4zajqk2p",
+        "kind": "database",
+        "name": "shop",
+        "status": "skipped",
+        "checks": [
+          {
+            "name": "restore",
+            "status": "skipped",
+            "expected": null,
+            "actual": null,
+            "reason": "not_supported_yet"
+          }
+        ],
+        "bytes": 0,
+        "objects": 0,
+        "seconds": 0,
+        "error": null
+      }
+    ],
+    "error": null
+  }
+}
