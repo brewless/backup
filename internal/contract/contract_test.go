@@ -2,6 +2,7 @@ package contract_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,5 +113,32 @@ func TestRetentionFloor(t *testing.T) {
 	own := &contract.Retention{Monthly: 12}
 	if got := p.RetentionFor(contract.Destination{Retention: own}); got.Last != 3 || got.Monthly != 12 || got.Daily != 0 {
 		t.Fatalf("destination policy: %+v", got)
+	}
+}
+
+// A "." or ".." segment in a restore's paths or prefix is refused with
+// contract.ErrUnsafePath, which the runner turns into run.refused invalid_request.
+func TestRestorePathsAreChecked(t *testing.T) {
+	raw, _ := schematest.ReadExample("request-restore.json")
+	var m map[string]any
+	json.Unmarshal(raw, &m)
+	env := m["environment"].(string)
+	if _, err := contract.ParseRequest(raw, env, contract.RequestRestore); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		paths  []string
+		prefix string
+	}{{[]string{"a/../b"}, ""}, {[]string{"./a"}, ""}, {nil, "restore-x/../"}, {nil, ".."}} {
+		rs := m["restore"].(map[string]any)
+		rs["paths"] = c.paths
+		if c.paths == nil {
+			rs["paths"] = []string{}
+		}
+		rs["target"].(map[string]any)["prefix"] = c.prefix
+		b, _ := json.Marshal(m)
+		if _, err := contract.ParseRequest(b, env, contract.RequestRestore); !errors.Is(err, contract.ErrUnsafePath) {
+			t.Errorf("paths %v prefix %q: %v", c.paths, c.prefix, err)
+		}
 	}
 }

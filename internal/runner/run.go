@@ -56,6 +56,10 @@ func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
 		return r.Finish(ctx, fin, nil, nil)
 	}
 	req, err := contract.ParseRequest(raw, r.Env.Environment, kind)
+	if errors.Is(err, contract.ErrUnsafePath) {
+		_ = r.Store.DeleteRequest(ctx, requestID)
+		return r.refuseAfterBegin(ctx, &Refused{Reason: "invalid_request", Err: err})
+	}
 	if err != nil {
 		fin.Status, fin.Error = contract.StatusFailed, cerr(contract.ErrPlan, err)
 		return r.Finish(ctx, fin, nil, nil)
@@ -634,6 +638,24 @@ func (r *Runner) restoreBucket(ctx context.Context, repo *restic.Repo, snaps []r
 	return out
 }
 
+// restoreKeyFunc returns the function that places a restored key under the
+// target prefix. The joined key is cleaned and must stay under the prefix:
+// a restore never writes outside it (contract "Requests from the control
+// plane"). A prefix with "." or ".." segments is refused outright.
+func restoreKeyFunc(targetPrefix string) (func(string) (string, error), error) {
+	if err := contract.CheckObjectPath("prefix", targetPrefix); err != nil {
+		return nil, err
+	}
+	base := strings.Trim(targetPrefix, "/")
+	return func(key string) (string, error) {
+		joined := path.Clean("/" + base + "/" + key)
+		if joined == "/"+base || joined == "/" || (base != "" && !strings.HasPrefix(joined, "/"+base+"/")) {
+			return "", fmt.Errorf("%w: restored key %q falls outside the prefix", contract.ErrUnsafePath, key)
+		}
+		return strings.TrimPrefix(joined, "/"), nil
+	}, nil
+}
+
 // StreamBucketRestore writes the objects of a bucket's snapshots (one, or
 // the shards of a sharded bucket) to dst, with the manifest's metadata.
 // paths limits it to keys or prefixes. It returns objects, bytes, and on
@@ -661,7 +683,10 @@ func StreamBucketRestore(ctx context.Context, repo *restic.Repo, snaps []restic.
 			}
 		}
 	}
-	prefix := strings.TrimPrefix(targetPrefix, "/")
+	targetKey, err := restoreKeyFunc(targetPrefix)
+	if err != nil {
+		return 0, 0, contract.ErrPlan, err
+	}
 	want := func(key string) bool {
 		if len(paths) == 0 {
 			return true
@@ -705,7 +730,13 @@ func StreamBucketRestore(ctx context.Context, repo *restic.Repo, snaps []restic.
 			if l, ok := manifest[key]; ok {
 				opts.Headers = l.PutHeaders(bunny)
 			}
-			n, err := dst.Upload(ctx, targetBucket, prefix+key, tr, h.Size, opts)
+			dstKey, err := targetKey(key)
+			if err != nil {
+				_ = pr.CloseWithError(err)
+				<-errc //nolint:errcheck // the refusal above is the one reported
+				return objects, total, contract.ErrPlan, err
+			}
+			n, err := dst.Upload(ctx, targetBucket, dstKey, tr, h.Size, opts)
 			if err != nil {
 				_ = pr.CloseWithError(err)
 				<-errc //nolint:errcheck // the copy error above is the one reported

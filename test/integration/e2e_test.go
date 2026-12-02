@@ -304,6 +304,35 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
+	// A restore that would write outside its prefix is refused before it
+	// writes anything: exit 4, run.refused invalid_request, request gone.
+	for _, bad := range []map[string]any{
+		{"paths": []string{}, "prefix": "restore-x/../"},
+		{"paths": []string{"docs/../../etc"}, "prefix": "restore-y/"},
+	} {
+		before := 0
+		c.List(ctx, restored, "", func(s3.ListItem) error { before++; return nil })
+		tgt := map[string]any{"id": ulid(), "kind": "bucket", "name": restored, "region": "fr-par", "prefix": bad["prefix"]}
+		reqID = e.request("restore", map[string]any{"restore": map[string]any{
+			"point": "run:" + runID, "destination": secondary.ID, "item": bItem.ID, "paths": bad["paths"],
+			"target": tgt, "overwrite": false}})
+		if r = e.run("run", "restore", "--request", reqID); r.code != 4 {
+			t.Fatalf("restore with %v: exit %d, want 4\n%s", bad, r.code, r.stdout)
+		}
+		ref := e.hook.find("run.refused")
+		if d := ref[len(ref)-1]["data"].(map[string]any); d["reason"] != "invalid_request" || d["request"] != reqID {
+			t.Fatalf("run.refused: %v", d)
+		}
+		after := 0
+		c.List(ctx, restored, "", func(s3.ListItem) error { after++; return nil })
+		if after != before {
+			t.Fatalf("a refused restore wrote %d objects", after-before)
+		}
+		if _, _, err := admin(t).GetBytes(ctx, e.state, e.id+"/requests/"+reqID+".json"); err == nil {
+			t.Fatal("the refused request file stays")
+		}
+	}
+
 	// A database download into the customer's bucket (dump request).
 	reqID = e.request("dump", map[string]any{"dump": map[string]any{
 		"point": "run:" + runID, "destination": primary.ID, "item": myItem.ID, "path": "db/app-mysql.sql",

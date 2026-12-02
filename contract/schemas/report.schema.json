@@ -342,7 +342,8 @@
                   "overlap",
                   "wrong_environment",
                   "version_too_new",
-                  "expired_request"
+                  "expired_request",
+                  "invalid_request"
                 ]
               },
               "request": {

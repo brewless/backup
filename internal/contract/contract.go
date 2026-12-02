@@ -621,6 +621,22 @@ func RequestKind(raw []byte) (string, error) {
 	return r.Kind, nil
 }
 
+// ErrUnsafePath marks a request whose paths or prefix hold a "." or ".."
+// segment (contract "Requests from the control plane"); the runner refuses
+// it (run.refused, reason invalid_request) and writes nothing.
+var ErrUnsafePath = errors.New("unsafe path")
+
+// CheckObjectPath refuses an object key, key prefix or path inside a
+// snapshot with a "." or ".." segment.
+func CheckObjectPath(what, p string) error {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("%w: %s %q has a %q segment", ErrUnsafePath, what, p, seg)
+		}
+	}
+	return nil
+}
+
 // ParseRequest decodes a request and checks environment and kind.
 func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 	if err := CheckVersion("request", raw); err != nil {
@@ -646,6 +662,14 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 			}
 			if r.Restore.Apply && (r.Restore.Names == nil || r.Restore.Revision < 1) {
 				return &r, fmt.Errorf("request %s: apply needs names and revision", r.ID)
+			}
+			for _, p := range r.Restore.Paths {
+				if err := CheckObjectPath("path", p); err != nil {
+					return &r, fmt.Errorf("request %s: %w", r.ID, err)
+				}
+			}
+			if err := CheckObjectPath("prefix", r.Restore.Target.Prefix); err != nil {
+				return &r, fmt.Errorf("request %s: %w", r.ID, err)
 			}
 		}
 	case RequestDump:
