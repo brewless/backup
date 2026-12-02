@@ -47,6 +47,13 @@ echo "$pinned  $file" | sha256sum -c -
 unzip -q "$file"
 install -m 0755 "rclone-v${RCLONE_VERSION}-linux-${arch}/rclone" "$out/rclone"
 
-"$out/restic" version
-"$out/rclone" version | head -1
+# Run them only where they can run: the arm64 tools on an amd64 host (CI) are
+# verified by checksum and signature, not executed.
+case "$(uname -m)" in x86_64) host=amd64 ;; aarch64|arm64) host=arm64 ;; *) host= ;; esac
+if [ "$host" = "$arch" ]; then
+  "$out/restic" version
+  "$out/rclone" version | head -1
+else
+  echo "not running the $arch binaries here (host: ${host:-unknown})"
+fi
 rm -rf "$work"

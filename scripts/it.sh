@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 C="${CONTAINER:-$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo docker || echo podman)}"
 NET=bbit
 KEEP="${BB_IT_KEEP:-}"
-MINIO_IMAGE="${MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:86e1de9e47d40a3cf4eb1e9294270243340881a6f8034ff43a0b3309b576afc5}"
+MINIO_IMAGE="${MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:3d31f083d667321d205e35b7aa3cb924677b65428b52843d158a38c2a204070a}"
 PG_IMAGES="${PG_IMAGES:-15 16 17 18}"
 MARIADB_IMAGE="${MARIADB_IMAGE:-docker.io/library/mariadb:11}"
 
