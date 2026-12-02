@@ -358,6 +358,19 @@
             "iam",
             "secret"
           ]
+        },
+        "databases": {
+          "const": "all",
+          "description": "Only for kind database (a Managed Database instance): back up every logical database on the instance, each as an export of its own. database stays the one the runner names the item by."
+        },
+        "exclude_databases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "With databases all: logical databases left out, besides the ones the runner always leaves out (rdb, _rdb, postgres, template0, template1)."
         }
       },
       "allOf": [
@@ -395,6 +408,20 @@
               "exclude",
               "shard"
             ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "databases"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "database"
+              }
+            }
           }
         }
       ]

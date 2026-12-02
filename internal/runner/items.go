@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,16 @@ func (r *Runner) tags(itemID, kind string, extra ...string) []string {
 	return append(t, extra...)
 }
 
+// dbTags are the tags of a database snapshot; one database of an item with
+// databases "all" adds db:<database>, so it keeps a history of its own
+// (contract "Inside a repository").
+func (r *Runner) dbTags(it contract.Item, part string) []string {
+	if it.OneOf != "" {
+		return r.tags(it.ID, "database", "part:"+part, "db:"+it.Database)
+	}
+	return r.tags(it.ID, "database", "part:"+part)
+}
+
 type itemOutcome struct {
 	result contract.ItemResult
 	meta   *kit.DBMeta
@@ -54,6 +65,9 @@ func newResult(it contract.Item, started time.Time) contract.ItemResult {
 // ---- databases ----
 
 func (r *Runner) backupDatabase(ctx context.Context, repo *restic.Repo, primary string, it contract.Item) itemOutcome {
+	if it.AllDatabases() {
+		return r.backupAllDatabases(ctx, repo, primary, it)
+	}
 	out := itemOutcome{result: newResult(it, r.now())}
 	res := &out.result
 	method := it.Method
@@ -88,7 +102,7 @@ func (r *Runner) backupDatabase(ctx context.Context, repo *restic.Repo, primary 
 		meta.Bytes = sum.TotalBytesProcessed
 	}
 
-	msum, merr := repo.BackupReader(ctx, "db/"+it.Name+".meta.json", r.tags(it.ID, "database", "part:meta"), bytes.NewReader(meta.JSON()))
+	msum, merr := repo.BackupReader(ctx, "db/"+it.Name+".meta.json", r.dbTags(it, "meta"), bytes.NewReader(meta.JSON()))
 	if merr != nil {
 		res.Error = cerr(classifyDest(merr, contract.ErrInternal), fmt.Errorf("meta snapshot: %w", merr))
 		res.FinishedAt = r.now()
@@ -100,6 +114,99 @@ func (r *Runner) backupDatabase(ctx context.Context, repo *restic.Repo, primary 
 	res.Status = contract.StatusSuccessful
 	res.FinishedAt = r.now()
 	out.meta = &kit.DBMeta{ServerVersion: meta.ServerVersion, Extensions: meta.Extensions, Encoding: meta.Encoding, Bytes: meta.Bytes}
+	return out
+}
+
+// backupAllDatabases backs up every logical database of a Managed Database
+// instance (databases "all", BL-398), each as a database of its own under
+// db/<item>/<database>, and reports each. A database that fails does not
+// stop the others; the item is successful only when every one is.
+func (r *Runner) backupAllDatabases(ctx context.Context, repo *restic.Repo, primary string, it contract.Item) itemOutcome {
+	out := itemOutcome{result: newResult(it, r.now())}
+	res := &out.result
+	names, err := r.API.ManagedDatabases(ctx, it.Region, it.ExternalID)
+	if err != nil {
+		res.Error = r.dbError(it, "native_export", fmt.Errorf("listing the instance's databases: %w", err))
+		res.FinishedAt = r.now()
+		return out
+	}
+	names = BackupDatabaseNames(names, it.ExcludeDatabases)
+	if len(names) == 0 {
+		res.Error = cerr(contract.ErrPlan, errors.New("the instance has no database to back up"))
+		res.FinishedAt = r.now()
+		return out
+	}
+	res.Databases = []contract.DatabaseResult{}
+	var failed []string
+	var firstErr *contract.Error
+	for _, name := range names {
+		if r.PastDeadline() {
+			e := &contract.Error{Code: contract.ErrDeadline, Message: "the run's deadline passed before this database started"}
+			res.Databases = append(res.Databases, contract.DatabaseResult{Name: name, Status: contract.StatusFailed, SnapshotIDs: map[string]string{}, Error: e})
+			failed = append(failed, name)
+			if firstErr == nil {
+				firstErr = e
+			}
+			continue
+		}
+		one := it
+		one.Databases, one.ExcludeDatabases = "", nil
+		one.Database, one.Name, one.OneOf = name, it.Name+"/"+name, it.ID
+		r.SetItem(one.Name)
+		o := r.backupDatabase(ctx, repo, primary, one)
+		d := contract.DatabaseResult{Name: name, Status: o.result.Status, SnapshotIDs: o.result.SnapshotIDs,
+			BytesRead: o.result.BytesRead, BytesAdded: o.result.BytesAdded, Fallback: o.result.Fallback, Error: o.result.Error}
+		res.Databases = append(res.Databases, d)
+		out.snaps = append(out.snaps, o.snaps...)
+		res.BytesRead += o.result.BytesRead
+		res.BytesAdded += o.result.BytesAdded
+		res.Files += o.result.Files
+		if d.Status != contract.StatusSuccessful {
+			failed = append(failed, name)
+			if firstErr == nil {
+				firstErr = d.Error
+			}
+			continue
+		}
+		// The item's own snapshot and kit entry: the main database, or else the first that succeeded.
+		if _, ok := res.SnapshotIDs[primary]; !ok || name == it.Database {
+			res.SnapshotIDs[primary] = o.result.SnapshotIDs[primary]
+			out.meta = o.meta
+		}
+	}
+	res.FinishedAt = r.now()
+	if len(failed) == 0 {
+		res.Status = contract.StatusSuccessful
+		return out
+	}
+	code := contract.ErrDumpFailed
+	if firstErr != nil {
+		code = firstErr.Code
+	}
+	res.Error = &contract.Error{Code: code, Message: scrub.Default.String(fmt.Sprintf("%d of %d databases failed: %s", len(failed), len(names), strings.Join(failed, ", ")))}
+	return out
+}
+
+// BackupDatabaseNames are the databases of an instance that databases "all"
+// backs up: every name but the system databases and the ones left out, in
+// order and once.
+func BackupDatabaseNames(names, exclude []string) []string {
+	skip := map[string]bool{}
+	for _, n := range contract.SystemDatabases {
+		skip[n] = true
+	}
+	for _, n := range exclude {
+		skip[n] = true
+	}
+	var out []string
+	for _, n := range names {
+		if n == "" || skip[n] {
+			continue
+		}
+		skip[n] = true
+		out = append(out, n)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -178,7 +285,7 @@ func (r *Runner) nativeExport(ctx context.Context, repo *restic.Repo, it contrac
 	defer os.Remove(tocPath)
 	defer os.Remove(bytesPath)
 	env := []string{db.ExportURLEnv + "=" + url, db.ExportTOCEnv + "=" + tocPath, db.ExportBytesEnv + "=" + bytesPath}
-	sum, err := repo.BackupCommand(ctx, "db/"+it.Name+".sql", r.tags(it.ID, "database", "part:data"), env, r.selfExe, "internal-export")
+	sum, err := repo.BackupCommand(ctx, "db/"+it.Name+".sql", r.dbTags(it, "data"), env, r.selfExe, "internal-export")
 	if err != nil {
 		return sum, nil, false, err
 	}
@@ -257,7 +364,7 @@ func (r *Runner) dbConn(ctx context.Context, id, kind, region, externalID, crede
 		if err != nil {
 			return c, fmt.Errorf("finding the IAM principal of the runner's key: %w", err)
 		}
-		c.User, c.Password, c.Port = user, r.Env.SecretKey, 5432
+		c.User, c.Password, c.Port, c.SSLMode = user, r.Env.SecretKey, 5432, EnvironmentSSLMode
 		c.Host = r.serverlessHost(ctx, region, externalID)
 		return c, nil
 	case "secret", "":
@@ -306,7 +413,7 @@ func (r *Runner) directDump(ctx context.Context, repo *restic.Repo, it contract.
 	if err != nil {
 		return restic.Summary{}, nil, err
 	}
-	tags := r.tags(it.ID, "database", "part:data")
+	tags := r.dbTags(it, "data")
 	file := "db/" + it.Name + ".sql"
 	switch it.Engine {
 	case "postgresql":

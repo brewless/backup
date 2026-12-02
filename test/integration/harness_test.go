@@ -172,10 +172,14 @@ type fakeAPI struct {
 	exportOK bool
 	files    map[string][]byte // download path → content
 	logs     []string          // Object Storage log lines Cockpit's Loki answers with (change feed)
+	// databases are Serverless SQL Databases by id: their endpoint, as the API names it.
+	databases map[string]string
+	// instanceDatabases are the logical databases of a Managed Database instance by id (BL-398).
+	instanceDatabases map[string][]string
 }
 
 func newAPI(t *testing.T) *fakeAPI {
-	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, exportOK: true}
+	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, databases: map[string]string{}, instanceDatabases: map[string][]string{}, exportOK: true}
 	mux := http.NewServeMux()
 	// Cockpit: the logs data source and its Loki, for the change feed (BL-403).
 	mux.HandleFunc("/cockpit/v1/regions/{region}/data-sources", func(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +193,16 @@ func newAPI(t *testing.T) *fakeAPI {
 			values = append(values, [2]string{fmt.Sprint(time.Now().Add(-time.Minute).UnixNano() + int64(i)), l})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{map[string]any{"stream": map[string]string{}, "values": values}}}})
+	})
+	mux.HandleFunc("GET /rdb/v1/regions/{region}/instances/{id}/databases", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		names := a.instanceDatabases[r.PathValue("id")]
+		a.mu.Unlock()
+		rows := []map[string]any{}
+		for _, n := range names {
+			rows = append(rows, map[string]any{"name": n})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"databases": rows, "total_count": len(rows)})
 	})
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
@@ -270,6 +284,17 @@ func newAPI(t *testing.T) *fakeAPI {
 		b := a.files[r.PathValue("id")]
 		a.mu.Unlock()
 		w.Write(b)
+	})
+	mux.HandleFunc("GET /serverless-sqldb/v1alpha1/regions/{region}/databases/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		ep, ok := a.databases[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"message":"not found","type":"not_found"}`)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": r.PathValue("id"), "status": "ready", "endpoint": ep})
 	})
 	mux.HandleFunc("/iam/v1alpha1/api-keys/{key}", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"access_key": r.PathValue("key"), "application_id": "11111111-1111-4111-8111-111111111111"})

@@ -27,6 +27,7 @@
         "key.removed",
         "key.rotated",
         "point.tagged",
+        "restore.tested",
         "maintenance.down",
         "maintenance.up",
         "repository.rotated"
@@ -167,6 +168,58 @@
         },
         "error": {
           "$ref": "#/definitions/error"
+        },
+        "databases": {
+          "type": "array",
+          "description": "Only for an item with databases all: one entry per logical database the runner exported or tried to.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "status",
+              "snapshot_ids",
+              "bytes_read",
+              "bytes_added",
+              "error"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "failed"
+                ]
+              },
+              "snapshot_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "bytes_read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bytes_added": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fallback": {
+                "enum": [
+                  null,
+                  "dump"
+                ]
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            },
+            "additionalProperties": false
+          }
         },
         "consistent": {
           "type": "boolean",
@@ -801,6 +854,164 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "restore.tested"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "status",
+              "point",
+              "destination",
+              "items",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "partial",
+                  "failed"
+                ]
+              },
+              "point": {
+                "type": "string",
+                "pattern": "^run:.+"
+              },
+              "destination": {
+                "$ref": "#/definitions/ulid"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "name",
+                    "status",
+                    "checks",
+                    "bytes",
+                    "objects",
+                    "seconds",
+                    "error"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "$ref": "#/definitions/ulid"
+                    },
+                    "kind": {
+                      "enum": [
+                        "serverless_database",
+                        "database",
+                        "bucket"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "passed",
+                        "failed",
+                        "skipped"
+                      ]
+                    },
+                    "checks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "status",
+                          "expected",
+                          "actual"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "enum": [
+                              "restore",
+                              "tables",
+                              "rows",
+                              "extensions",
+                              "sample"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "passed",
+                              "failed",
+                              "skipped"
+                            ]
+                          },
+                          "expected": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "actual": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "tables": {
+                            "type": "array",
+                            "maxItems": 10,
+                            "items": {
+                              "type": "string",
+                              "maxLength": 128
+                            }
+                          },
+                          "reason": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9_]{1,64}$"
+                          }
+                        }
+                      }
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "objects": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "seconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "error": {
+                      "$ref": "#/definitions/error"
+                    }
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/definitions/error"
               }
             }
           }
