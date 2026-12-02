@@ -6,7 +6,7 @@
 
 Each destination is its own restic repository (format 2, zstd) at `s3:<endpoint>/<bucket>/<prefix>`. `RECOVERY.md` and `recovery.json` live at the parent of the prefix: the bucket root for a single-segment prefix such as `repo`.
 
-Every repository of an environment opens with the **runner key**, and, after the handover, with the customer's **recovery key**: two key files over one master key per repository.
+Every repository of an environment opens with the **runner key**, and, after the handover, with the customer's **recovery key**: two key files over one master key per repository (three for a while after `run rotate-key`, until the old runner key's file is removed).
 
 ### Who deletes what
 

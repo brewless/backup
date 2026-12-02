@@ -23,6 +23,7 @@ import (
 	"github.com/brewless/backup/internal/bucket"
 	"github.com/brewless/backup/internal/contract"
 	"github.com/brewless/backup/internal/db"
+	"github.com/brewless/backup/internal/ids"
 	"github.com/brewless/backup/internal/keys"
 	"github.com/brewless/backup/internal/rclone"
 	"github.com/brewless/backup/internal/restic"
@@ -85,6 +86,13 @@ func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
 		status, runErr = okStatus(rep.OK), rep.Error
 	case contract.RequestRecoveryKey:
 		status, runErr = r.recoveryKey(ctx, req)
+	case contract.RequestRotateKey:
+		rep := r.rotateKey(ctx, req)
+		extra = append(extra, r.report(contract.EventKeyRotated, rep))
+		status, runErr = contract.StatusSuccessful, rep.Error
+		if rep.Error != nil {
+			status = contract.StatusFailed
+		}
 	case contract.RequestPin, contract.RequestUnpin:
 		var rep contract.PointTagged
 		status, runErr, rep = r.pin(ctx, req, kind == contract.RequestPin)
@@ -986,6 +994,96 @@ func (r *Runner) removeKey(ctx context.Context, req *contract.Request) contract.
 		out.Error = &contract.Error{Code: contract.ErrInternal, Message: scrub.Default.String(strings.Join(errs, "; "))}
 	}
 	return out
+}
+
+// rotateKey replaces the runner key (contract "Keys"): a new password is
+// added as a key file to every destination's repository, then stored as a
+// new version of the runner key secret. The old key files stay: removing
+// them deletes repository files, which only the prune identity may, so the
+// control plane follows up with a remove-key request for ReplacedKeyIDs.
+// Until then both passwords open every repository, so a job that mounted
+// the old version before the rotation keeps working.
+//
+// The secret is written only after every destination has the new key, so
+// a run that breaks off never leaves a secret that opens nothing. On a
+// failure before that, the key files already added are reported in KeyIDs:
+// their password lived only in this process, and a remove-key request
+// takes them away.
+func (r *Runner) rotateKey(ctx context.Context, req *contract.Request) contract.KeyRotated {
+	out := contract.KeyRotated{Request: req.ID, KeyIDs: map[string]string{}, ReplacedKeyIDs: map[string]string{}}
+	fail := func(code string, err error) contract.KeyRotated {
+		for _, id := range sortedKeys(out.KeyIDs) {
+			r.log().Warn("new runner key not stored; its key file stays until a remove-key request", "destination", id, "key", out.KeyIDs[id])
+		}
+		out.ReplacedKeyIDs = map[string]string{}
+		out.Error = cerr(code, err)
+		return out
+	}
+	if r.Env.RepositoryPassword == "" {
+		return fail(contract.ErrSecretMissing, errors.New("there is no runner key to rotate yet; the first backup makes it"))
+	}
+	secret, err := r.API.FindSecret(ctx, r.Env.Region, r.Env.ProjectID, r.RunnerKeySecret())
+	if err != nil {
+		return fail(secretCode(err), fmt.Errorf("finding secret %s: %w", r.RunnerKeySecret(), err))
+	}
+	// Another rotation since this job mounted the key: rotating again from
+	// the older key would leave the newer one behind.
+	latest, err := r.API.AccessSecret(ctx, r.Env.Region, secret.ID, "latest")
+	if err != nil {
+		return fail(secretCode(err), fmt.Errorf("reading the runner key: %w", err))
+	}
+	if strings.TrimSpace(string(latest)) != r.Env.RepositoryPassword {
+		return fail(contract.ErrStale, errors.New("the runner key secret has a newer version than this job mounted; nothing was changed"))
+	}
+
+	password := ids.RunnerKey()
+	scrub.Default.Add(password)
+	for _, d := range r.Plan.Destinations {
+		r.SetItem("rotate key " + d.ID)
+		repo, err := r.Repo(d, r.Env.RepositoryPassword)
+		if err != nil {
+			return fail(contract.ErrConfig, err)
+		}
+		if ok, err := r.preflight(ctx, d); err != nil || !ok {
+			if err == nil {
+				err = fmt.Errorf("destination %s has no repository yet", d.ID)
+			}
+			return fail(classifyDest(err, contract.ErrDestinationUnreachable), err)
+		}
+		old, err := repo.CurrentKey(ctx)
+		if err != nil {
+			return fail(classifyDest(err, contract.ErrInternal), fmt.Errorf("destination %s: %w", d.ID, err))
+		}
+		kid, err := repo.KeyAdd(ctx, password)
+		if err != nil {
+			return fail(classifyDest(err, contract.ErrInternal), fmt.Errorf("destination %s: %w", d.ID, err))
+		}
+		out.KeyIDs[d.ID] = kid
+		out.ReplacedKeyIDs[d.ID] = old
+	}
+
+	r.SetItem("rotate key: secret")
+	rev, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secret.ID, []byte(password))
+	if err != nil {
+		// The answer may be lost after Scaleway stored the version: then the
+		// new key is the runner key, and its key files must stay.
+		data, rev2, rerr := r.API.AccessSecretRevision(ctx, r.Env.Region, secret.ID, "latest")
+		if rerr != nil || strings.TrimSpace(string(data)) != password {
+			return fail(secretCode(err), fmt.Errorf("storing the new runner key: %w", err))
+		}
+		rev = rev2
+	}
+	out.Revision = &rev
+	r.Env.RepositoryPassword = password
+	r.log().Info("runner key rotated; the old key files wait for a remove-key request", "secret", r.RunnerKeySecret(), "revision", rev, "destinations", len(out.KeyIDs))
+	return out
+}
+
+func secretCode(err error) string {
+	if scw.IsDenied(err) {
+		return contract.ErrSourceDenied
+	}
+	return contract.ErrSecretMissing
 }
 
 // ---- selftest ----

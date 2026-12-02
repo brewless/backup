@@ -308,6 +308,7 @@ const (
 	EventRestoreFinished   = "restore.finished"
 	EventKeyHandover       = "key.handover"
 	EventKeyRemoved        = "key.removed"
+	EventKeyRotated        = "key.rotated"
 	EventPointTagged       = "point.tagged"
 )
 
@@ -492,6 +493,19 @@ type KeyRemoved struct {
 	Error   *Error            `json:"error"`
 }
 
+// KeyRotated reports a rotate-key run. On success KeyIDs are the new key
+// files, ReplacedKeyIDs the old runner key's files (for the remove-key
+// request that follows) and Revision the runner key secret's new version.
+// On a failure nothing is replaced: KeyIDs then lists the key files already
+// added, which open nothing and wait for a remove-key request.
+type KeyRotated struct {
+	Request        string            `json:"request"`
+	KeyIDs         map[string]string `json:"key_ids"`
+	ReplacedKeyIDs map[string]string `json:"replaced_key_ids"`
+	Revision       *int              `json:"revision"`
+	Error          *Error            `json:"error"`
+}
+
 // ---- requests/<id>.json ----
 
 type Request struct {
@@ -506,6 +520,7 @@ type Request struct {
 	TestDestination *TestDestinationRequest `json:"test_destination,omitempty"`
 	RecoveryKey     *RecoveryKeyRequest     `json:"recovery_key,omitempty"`
 	RemoveKey       *RemoveKeyRequest       `json:"remove_key,omitempty"`
+	RotateKey       *RotateKeyRequest       `json:"rotate_key,omitempty"`
 	// Pin is the body of both pin and unpin.
 	Pin *PointRequest `json:"pin,omitempty"`
 }
@@ -568,6 +583,10 @@ type RemoveKeyRequest struct {
 	KeyIDs map[string]string `json:"key_ids"`
 }
 
+// RotateKeyRequest has no fields yet; the runner rotates the key it was
+// started with, on every destination of the plan.
+type RotateKeyRequest struct{}
+
 // PointRequest names a recovery point ("run:<run_id>") to pin or unpin;
 // both kinds run as `maintain --request <id>`.
 type PointRequest struct {
@@ -581,6 +600,7 @@ const (
 	RequestTestDestination = "test-destination"
 	RequestRecoveryKey     = "recovery-key"
 	RequestRemoveKey       = "remove-key"
+	RequestRotateKey       = "rotate-key"
 	RequestPin             = "pin"
 	RequestUnpin           = "unpin"
 )
@@ -636,6 +656,8 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 		ok = r.RecoveryKey != nil
 	case RequestRemoveKey:
 		ok = r.RemoveKey != nil
+	case RequestRotateKey:
+		ok = r.RotateKey != nil
 	case RequestPin, RequestUnpin:
 		p := r.Pin
 		ok = p != nil

@@ -29,6 +29,7 @@
         "test-destination",
         "recovery-key",
         "remove-key",
+        "rotate-key",
         "pin",
         "unpin"
       ]
@@ -250,6 +251,12 @@
         }
       }
     },
+    "rotate_key": {
+      "type": "object",
+      "description": "No fields yet: the runner rotates the runner key it was started with, on every destination of the plan.",
+      "additionalProperties": false,
+      "properties": {}
+    },
     "pin": {
       "type": "object",
       "required": [
@@ -342,6 +349,20 @@
       "then": {
         "required": [
           "remove_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "rotate-key"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rotate_key"
         ]
       }
     },

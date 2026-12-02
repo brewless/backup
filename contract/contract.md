@@ -55,7 +55,7 @@ The runner is `/usr/local/bin/brewless-backup`. It writes logs to stdout as JSON
 | --- | --- | --- |
 | `backup` | Job `…-backup`, on its cron triggers (the plan's schedule), and started by the control plane for "Back up now" | Reads `plan.json`, takes every item in order (databases first, then buckets, then the configuration snapshot) into the primary repository, checks the new snapshots, fills the secondaries with `restic copy`, rewrites the Recovery Kit on every destination, and reports. Initialises a repository and its runner key the first time. |
 | `maintain` | Job `…-maintain`, daily cron after the backup window, as the prune IAM application | Per destination: `forget` per item with that destination's policy, then on its weekly day (Sunday in the plan's timezone) `prune` and `check --read-data-subset` (on the monthly full-check day `check` reads everything). Started through the API with `args` (`maintain --request <id>`) it also handles the requests that delete repository files: `pin` and `unpin` (a tag change replaces snapshot files) and `remove-key` (`restic key remove` deletes `keys/<id>`). The daily cron runs at the backup's `at` plus 3 hours; for an hourly or cron schedule at 05:15 in the environment's timezone. Never in the same run as a backup. |
-| `run` | Job `…-run`, started only through the API with `args` | One-off work the control plane asks for: `test-destination`, `recovery-key`, `selftest`, and a restore with `overwrite: true` (it writes a pre-restore snapshot into the repository, which only the runner may do). |
+| `run` | Job `…-run`, started only through the API with `args` | One-off work the control plane asks for: `test-destination`, `recovery-key`, `rotate-key`, `selftest`, and a restore with `overwrite: true` (it writes a pre-restore snapshot into the repository, which only the runner may do). |
 | `run restore`, `run dump` | Job `…-restore`, started only through the API with `args`, as the restore IAM application | Every restore and download except an overwrite. A separate definition because a job's secrets (and so its identity) belong to the definition. |
 | `recover` | On a laptop, from the GitHub release or the image | The offline tool. Reads `recovery.json` and asks for the recovery key; needs nothing from Brewless. |
 
@@ -115,7 +115,7 @@ Private, versioned, with a lifecycle rule that expires `runs/` objects after 400
 | `env-snapshot.json` | control plane | The configuration snapshot. Schema `env-snapshot.schema.json` |
 | `status.json` | runner | The current state, with a heartbeat. Schema `status.schema.json` |
 | `runs/<run_id>.json` | runner | The full report of one run, the same `data` as the webhook's `run.finished`. Kept 400 days |
-| `requests/<request ULID>.json` | control plane | A restore, dump, destination test, recovery-key, remove-key, pin or unpin request (see below). Deleted by the job that handled it |
+| `requests/<request ULID>.json` | control plane | A restore, dump, destination test, recovery-key, rotate-key, remove-key, pin or unpin request (see below). Deleted by the job that handled it |
 | `handover/<request ULID>.json` | runner | The encrypted recovery key, until the control plane has it (see "Keys"). Deleted by the control plane after reading |
 | `kit/recovery.json`, `kit/RECOVERY.md` | runner | The latest Recovery Kit, the same files as at every destination; the console's kit download reads these |
 
@@ -261,6 +261,7 @@ Every report is `{"version": 1, "event", "environment", "run_id", "at", "data"}`
 | `restore.finished` | `run restore` or `run dump` ended | `{"request","status","target","bytes","objects","download":{"bucket","key","expires_at"},"variables":{"added","removed","changed","applied"},"error"}`; `variables` holds key names only |
 | `key.handover` | `run recovery-key` made and encrypted a recovery key | `{"request","ciphertext","algorithm":"RSA-OAEP-256","key_ids":{"<destination ULID>":"<restic key id>"}}` |
 | `key.removed` | `maintain --request` for a `remove-key` ended | `{"request","key_ids":{…},"error"}` |
+| `key.rotated` | `run rotate-key` ended | `{"request","key_ids":{"<destination ULID>":"<restic key id>"},"replaced_key_ids":{…},"revision","error"}`: on success the new key files, the old runner key's files and the runner key secret's new version; on a failure `replaced_key_ids` is empty, `revision` null, and `key_ids` lists the key files already added (see "Keys") |
 | `point.tagged` | `maintain --request` for a `pin` or `unpin` ended | `{"request","point","pinned","destinations":[…]}`, `destinations` a list of `{"id","status":"successful"|"failed","repository_id","repository_bytes","error"}`, the first fields of a `run.finished` destination. The control plane marks the point pinned or unpinned only when every destination is `successful` |
 
 `run.finished.data.status` is one of `successful`, `partial`, `failed`. `verifying` is a state in `status.json`, not a report; `overdue`, `restoring` and `restore_verified` are the control plane's own (BL-388 §5.8).
@@ -283,7 +284,7 @@ For anything other than a scheduled backup, the control plane writes `requests/<
              "overwrite": false}}
 ```
 
-`kind` is `restore`, `dump`, `test-destination`, `recovery-key`, `remove-key`, `pin` or `unpin`. `pin` and `unpin` carry `"pin": {"point": "run:<run_id>"}`; they and `remove-key` start the `…-maintain` job, the others `…-run` or `…-restore`.
+`kind` is `restore`, `dump`, `test-destination`, `recovery-key`, `rotate-key`, `remove-key`, `pin` or `unpin`. `rotate-key` carries `"rotate_key": {}` (no fields yet). `pin` and `unpin` carry `"pin": {"point": "run:<run_id>"}`; they and `remove-key` start the `…-maintain` job, the others `…-run` or `…-restore`.
 
 The restore `target`:
 - `id` (ULID, Brewless's own id of the target), `kind` (`bucket`, `serverless_database`, `managed_database`, `environment_variables`, `configuration`), `name`, `region`, `external_id`;
@@ -311,7 +312,12 @@ A database the restore makes inside a Managed Database instance grants privilege
   5. The command line (`brewless backup:recovery-key <env>`) does the same with a key pair it makes locally.
 
   A recovery key that is never confirmed is removed again after 24 hours by a `remove-key` request, so an unseen key never stays valid.
-- **Rotation of the runner key**: `restic key add` with a new password, `CreateSecretVersion`, then `restic key remove` of the old key id, per destination. The master key stays. Full rotation (a new master key) is `restic copy` to a new repository, v2 (BL-403).
+- **Rotation of the runner key** takes two requests, because adding a key file and writing the secret is the runner's work and removing a key file is the prune identity's (see "Identities"):
+  1. The control plane makes room under the secret's limit of 20 versions, writes a `rotate-key` request and starts `run`. The runner first checks that the runner key it was started with is still the secret's newest version; if not (another rotation since the job started) it stops with error `stale` and changes nothing. It then makes a new password (32 random bytes, base64), adds it with `restic key add` to every destination's repository, and only when every destination has it stores it with `CreateSecretVersion` as the secret's new version. It reports `key.rotated` with the new key ids, the replaced ones (the old runner key's file per destination) and the new version number. If `CreateSecretVersion` gives an error, the runner reads the newest version back: when that already is the new password (the answer was lost, not the write), the rotation counts as done.
+  2. On success the control plane writes a `remove-key` request for `replaced_key_ids` and starts `maintain --request` (prune identity, which mounts the secret's newest version, so it opens the repositories with the new key; it refuses to remove the key it opened with). Until then both passwords open every repository, so a job that mounted the old version before the rotation keeps working; the overlap guard keeps the remove-key from running while such a job runs.
+  3. On a failure nothing is replaced and the secret keeps its old version. Key files already added are in `key_ids`: their password lived only in that run's memory, so they open nothing, and the control plane removes them with a `remove-key` request.
+
+  The recovery key and the master key stay. Full rotation (a new master key) is `restic copy` to a new repository, v2 (BL-403).
 
 ## Retention and maintenance
 
