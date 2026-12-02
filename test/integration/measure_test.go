@@ -222,6 +222,9 @@ func TestMeasureManyObjects(t *testing.T) {
 	e.plan.Items = []contract.Item{{ID: ulid(), Kind: "bucket", Name: src, Region: "fr-par", Exclude: []string{}, Shard: "none"}}
 	e.plan.Secrets = false
 	e.plan.Limits.CheckSubsetPercent = 1
+	// A run of millions of objects outlasts the default hour; past the
+	// deadline the configuration item is skipped and the run is partial.
+	e.plan.Limits.RunSeconds = 12 * 3600
 	e.password = "k-" + randHex(16)
 	e.vars["BB_REPOSITORY_PASSWORD"] = e.password
 	dirCache := os.Getenv("BB_IT_RCLONE_DIR_CACHE")
@@ -250,10 +253,14 @@ func TestMeasureManyObjects(t *testing.T) {
 		resticPeak := peakRSS("restic", func() {
 			rclonePeak = peakRSS("rclone", func() { r = e.run("backup") })
 		})
-		if r.code != 0 {
-			t.Fatalf("run %d exit %d\n%s", run, r.code, r.stdout[max(0, len(r.stdout)-4000):])
-		}
 		fins := e.hook.find("run.finished")
+		if r.code != 0 {
+			var last any
+			if len(fins) > 0 {
+				last = fins[len(fins)-1]["data"]
+			}
+			t.Fatalf("run %d exit %d\nrun.finished: %v\n%s", run, r.code, last, r.stdout[max(0, len(r.stdout)-4000):])
+		}
 		item := fins[len(fins)-1]["data"].(map[string]any)["items"].([]any)[0].(map[string]any)
 		heads := ""
 		for _, line := range strings.Split(r.stdout, "\n") {
