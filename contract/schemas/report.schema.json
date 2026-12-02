@@ -24,7 +24,8 @@
         "destination.tested",
         "restore.finished",
         "key.handover",
-        "key.removed"
+        "key.removed",
+        "point.tagged"
       ]
     },
     "environment": {
@@ -568,6 +569,80 @@
               },
               "error": {
                 "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "point.tagged"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "point",
+              "pinned",
+              "destinations"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "point": {
+                "type": "string",
+                "pattern": "^run:.+"
+              },
+              "pinned": {
+                "type": "boolean"
+              },
+              "destinations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "status",
+                    "repository_id",
+                    "repository_bytes",
+                    "error"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/definitions/ulid"
+                    },
+                    "status": {
+                      "enum": [
+                        "successful",
+                        "failed"
+                      ]
+                    },
+                    "repository_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "repository_bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "error": {
+                      "$ref": "#/definitions/error"
+                    }
+                  }
+                }
               }
             }
           }

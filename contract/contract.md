@@ -35,7 +35,9 @@ From the research in BL-388 §4.2 and §10. Phase 0 did not measure these (ADR 0
 | Job definitions | `brewless-backup-<app>-<env>-<command>` (`backup`, `maintain`, `run`, `restore`) | The environment's project and region (fr-par when the region is it-mil) |
 | IAM application, runner | `brewless-backup-runner-<project12>` | The customer's organisation |
 | IAM application, restore | `brewless-backup-restore-<project12>` | The customer's organisation |
+| IAM application, prune | `brewless-backup-prune-<project12>` | The customer's organisation |
 | Runner key (restic password) | Secret `brewless-backup-<app>-<env>` | The environment's project, Secret Manager |
+| Prune application key | Secrets `brewless-backup-<app>-<env>-prune-access-key` and `-prune-secret-key`, under the path `/brewless-backup-prune/<app>-<env>/` | Same. A path outside `/brewless-backup/`, so neither the runner's nor the restore's Secret Manager condition reaches it; mounted only in the `…-maintain` job |
 | Webhook secret | Secret `brewless-backup-<app>-<env>-webhook` | Same |
 | Credentials of a secondary destination | Secret `brewless-backup-dest-<destination ULID>` | Same; the control plane only holds the reference |
 | Database user for backups (Managed PostgreSQL/MySQL) | Secret `brewless-backup-<app>-<env>-db-<item10>`, user `brewless_backup` with read-only rights, made by the control plane | Same. `<item10>` is the last 10 characters of the item's ULID. Serverless SQL needs none: the runner signs in through IAM |
@@ -51,9 +53,9 @@ The runner is `/usr/local/bin/brewless-backup`. It writes logs to stdout as JSON
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `backup` | Job `…-backup`, on its cron triggers (the plan's schedule), and started by the control plane for "Back up now" | Reads `plan.json`, takes every item in order (databases first, then buckets, then the configuration snapshot) into the primary repository, checks the new snapshots, applies `forget` when everything succeeded, fills the secondaries with `restic copy`, rewrites the Recovery Kit on every destination, and reports. Initialises a repository and its runner key the first time. |
-| `maintain` | Job `…-maintain`, weekly cron | `prune` per destination with that destination's policy, then `check --read-data-subset` (the monthly run reads everything). Never in the same run as a backup. |
-| `run` | Job `…-run`, started only through the API with `args` | One-off work the control plane asks for: `test-destination`, `recovery-key`, `remove-key`, `selftest`, and a restore with `overwrite: true` (it writes a pre-restore snapshot into the repository, which only the runner may do). |
+| `backup` | Job `…-backup`, on its cron triggers (the plan's schedule), and started by the control plane for "Back up now" | Reads `plan.json`, takes every item in order (databases first, then buckets, then the configuration snapshot) into the primary repository, checks the new snapshots, fills the secondaries with `restic copy`, rewrites the Recovery Kit on every destination, and reports. Initialises a repository and its runner key the first time. |
+| `maintain` | Job `…-maintain`, daily cron after the backup window, as the prune IAM application | Per destination: `forget` per item with that destination's policy, then on its weekly day `prune`, then `check --read-data-subset` (the monthly run reads everything). Started through the API with `args` (`maintain --request <id>`) it also handles the requests that delete repository files: `pin` and `unpin` (a tag change replaces snapshot files) and `remove-key` (`restic key remove` deletes `keys/<id>`). The daily cron runs at the backup's `at` plus 3 hours; for an hourly or cron schedule at 05:15 in the environment's timezone. Never in the same run as a backup. |
+| `run` | Job `…-run`, started only through the API with `args` | One-off work the control plane asks for: `test-destination`, `recovery-key`, `selftest`, and a restore with `overwrite: true` (it writes a pre-restore snapshot into the repository, which only the runner may do). |
 | `run restore`, `run dump` | Job `…-restore`, started only through the API with `args`, as the restore IAM application | Every restore and download except an overwrite. A separate definition because a job's secrets (and so its identity) belong to the definition. |
 | `recover` | On a laptop, from the GitHub release or the image | The offline tool. Reads `recovery.json` and asks for the recovery key; needs nothing from Brewless. |
 
@@ -89,7 +91,17 @@ The runner signs S3 requests itself (SigV4, `s3.<region>.scw.cloud`) and calls S
 | `brewless-backup-runner-<project12>` | `ObjectStorageObjectsRead` on the source buckets and the state bucket; `ObjectStorageObjectsWrite` on the state bucket and the repository bucket; `ObjectStorageObjectsDelete` on the repository bucket (under Object Lock that only makes delete markers) and on `<prefix>runs/` and `<prefix>handover/` in the state bucket; `ServerlessSQLDatabaseReadOnly`; `RelationalDatabasesReadOnly` plus backup export; `SecretManagerSecretAccess` (read versions) and `SecretManagerSecretCreate` (add the first run's runner key with `CreateSecretVersion`; it also allows making new secrets), both with a resource-level condition `resource.name.startsWith("/brewless-backup/")` on the secret's path. **Unverified:** taken from Scaleway's documentation, not tested; checked on the first provisioning against Brewless's test account. If the condition does not hold, the runner can read every secret in its project, and the documentation says so | `backup`, `maintain`, `run` except restores |
 | `brewless-backup-restore-<project12>` | Read on the repository bucket; read and write on the state bucket (`status.json`, `runs/`, `kit/`, and delete on `requests/`), granted when a restore starts and taken away when it ends; write only on the restore target Brewless names in the request (a new bucket or database it made for the restore, or the restore bucket for a download); for a variables restore, `SecretManagerSecretAccess` and `SecretManagerSecretCreate` on the environment's own secret (unverified, like the runner's condition) | `run restore`, `run dump` |
 
-Bucket policies on the repository bucket allow only these two applications to read and write objects (allow-only, like `ScalewayRuntime::isolateBackups`). Brewless's connection key may change the bucket's settings and policy but never read or write its objects; a bucket policy cannot name the account owner, who keeps access through the console's own rights. A `brewless-backup-prune` application with the only delete permission on the repository follows in phase 6 (BL-398); until then the runner holds it.
+Bucket policies on the repository bucket allow only these applications (runner, restore and prune) to read and write objects (allow-only, like `ScalewayRuntime::isolateBackups`). Brewless's connection key may change the bucket's settings and policy but never read or write its objects; a bucket policy cannot name the account owner, who keeps access through the console's own rights. While an overwrite with `credentials: "environment"` runs (it runs as the runner, see `run`), the runner's policy gets one more rule: `SecretManagerSecretAccess` and `SecretManagerSecretCreate` with `resource.name.startsWith("/brewless/")`, the path of the environment's own secret. The control plane adds it when it starts the run and removes it when the run reports or the request expires.
+
+The **prune** application `brewless-backup-prune-<project12>` holds the only delete permission on the repository bucket outside `locks/`:
+
+| IAM application | Permissions (scoped to the environment's project) | Used by |
+| --- | --- | --- |
+| `brewless-backup-prune-<project12>` | Read on the repository and state buckets; write and delete on the repository bucket; write on the state bucket (`status.json`, `runs/`, delete on `requests/`); no Secret Manager rights beyond its own job's mounted secrets | `maintain` |
+
+The runner application keeps write on the repository bucket but may delete only under `<prefix>locks/` (restic removes its own lock files) and `<prefix>.brewless-test/` (the destination test removes its own probe object), set in the repository bucket's policy by object prefix. A compromised runner key can therefore add data but not remove snapshots or packs, also on a bucket without Object Lock. The prune key is mounted only in the `…-maintain` job.
+
+Secondaries at another provider have one credential per destination; Bunny Storage has a single password per storage zone, so the runner and `maintain` share it there. That secondary is the one place where the runner can delete, which is why it is never called immutable.
 
 The application's own storage key and Brewless's connection key get no access to the repository bucket through the bucket policy.
 
@@ -103,9 +115,16 @@ Private, versioned, with a lifecycle rule that expires `runs/` objects after 400
 | `env-snapshot.json` | control plane | The configuration snapshot. Schema `env-snapshot.schema.json` |
 | `status.json` | runner | The current state, with a heartbeat. Schema `status.schema.json` |
 | `runs/<run_id>.json` | runner | The full report of one run, the same `data` as the webhook's `run.finished`. Kept 400 days |
-| `requests/<request ULID>.json` | control plane | A restore, dump, destination test or recovery-key request (see below). Deleted by the runner when done |
+| `requests/<request ULID>.json` | control plane | A restore, dump, destination test, recovery-key, remove-key, pin or unpin request (see below). Deleted by the job that handled it |
 | `handover/<request ULID>.json` | runner | The encrypted recovery key, until the control plane has it (see "Keys"). Deleted by the control plane after reading |
 | `kit/recovery.json`, `kit/RECOVERY.md` | runner | The latest Recovery Kit, the same files as at every destination; the console's kit download reads these |
+
+**Bucket policy.** The state bucket has an allow-only policy, because whoever can rewrite `plan.json` (its retention) steers what `maintain` forgets and prunes as the prune application:
+- Brewless's connection key: everything.
+- runner, restore and prune applications: read and list on the prefixes of the environments that share the bucket (listed one by one, rebuilt from every setup on each provisioning, so no mid-path wildcards are needed);
+  - write only on `status.json`, `runs/*`, `kit/*`, and for the runner also `handover/*`;
+  - delete on `requests/*` (all three), and for the runner also `runs/*` and `handover/*`.
+- Nobody but the connection key writes `plan.json`, `env-snapshot.json` or `requests/`. The application's own storage key is not in the policy.
 
 The control plane writes `plan.json` and `env-snapshot.json` on every manifest apply, release, DNS change, edge change, policy or destination change, and when backups are switched on. The runner reads them at the start of every run and refuses (exit 4) a plan whose `environment` is not `BB_ENVIRONMENT`.
 
@@ -241,7 +260,8 @@ Every report is `{"version": 1, "event", "environment", "run_id", "at", "data"}`
 | `destination.tested` | `run test-destination` ended | `{"destination","ok","capabilities":{"put","get","list","delete","versioning","object_lock","lock_mode","multipart"},"error"}` |
 | `restore.finished` | `run restore` or `run dump` ended | `{"request","status","target","bytes","objects","download":{"bucket","key","expires_at"},"variables":{"added","removed","changed","applied"},"error"}`; `variables` holds key names only |
 | `key.handover` | `run recovery-key` made and encrypted a recovery key | `{"request","ciphertext","algorithm":"RSA-OAEP-256","key_ids":{"<destination ULID>":"<restic key id>"}}` |
-| `key.removed` | `run remove-key` ended | `{"request","key_ids":{…},"error"}` |
+| `key.removed` | `maintain --request` for a `remove-key` ended | `{"request","key_ids":{…},"error"}` |
+| `point.tagged` | `maintain --request` for a `pin` or `unpin` ended | `{"request","point","pinned","destinations":[…]}`, `destinations` a list of `{"id","status":"successful"|"failed","repository_id","repository_bytes","error"}`, the first fields of a `run.finished` destination. The control plane marks the point pinned or unpinned only when every destination is `successful` |
 
 `run.finished.data.status` is one of `successful`, `partial`, `failed`. `verifying` is a state in `status.json`, not a report; `overdue`, `restoring` and `restore_verified` are the control plane's own (BL-388 §5.8).
 
@@ -263,7 +283,7 @@ For anything other than a scheduled backup, the control plane writes `requests/<
              "overwrite": false}}
 ```
 
-`kind` is `restore`, `dump`, `test-destination`, `recovery-key` or `remove-key`.
+`kind` is `restore`, `dump`, `test-destination`, `recovery-key`, `remove-key`, `pin` or `unpin`. `pin` and `unpin` carry `"pin": {"point": "run:<run_id>"}`; they and `remove-key` start the `…-maintain` job, the others `…-run` or `…-restore`.
 
 The restore `target`:
 - `id` (ULID, Brewless's own id of the target), `kind` (`bucket`, `serverless_database`, `managed_database`, `environment_variables`, `configuration`), `name`, `region`, `external_id`;
@@ -274,7 +294,11 @@ Targets are Scaleway resources in the environment's project in v1. A bucket at a
 
 A PostgreSQL restore runs `psql --single-transaction` and rewrites session `SET` statements in the dump to `SET LOCAL`, as `brewless db:import` does, because Serverless SQL pools sessions and a dump's empty `search_path` would otherwise leak to other connections.
 
-**Variables and configuration.** Brewless never reads variable values, also not during a restore. A restore with target kind `environment_variables` compares the snapshot's `config/env.dotenv` with the environment's current secret revision in the customer's account and reports the key names that are added, removed or changed (`restore.finished.data.variables`, `applied: false`). Only after the console's confirmation does the control plane write a second request with `"apply": true`, `names` (the keys the customer chose) and `revision` (the secret revision the compare ran against). `target.external_id` is the environment's secret id. The runner then writes a new revision of that secret itself: a chosen name takes the snapshot's value, a chosen name the snapshot lacks is removed, and every other name keeps today's value. If the secret has a newer revision than `revision`, the runner refuses with error `stale` and writes nothing. After an apply, `variables` also carries `revision` (the new version number), `keys` (every name in the new revision) and `checksum` (sha256 hex of the dotenv content written), so the control plane records the revision as it does for `env:push`, without reading a value. Before an apply the control plane makes room under Scaleway's limit of 20 versions per secret, as `EnvironmentSecrets` does; the runner never deletes a version. A configuration restore is a `dump` of `config/env-snapshot.json`: it holds no values, so the control plane may read it, show the manifest diff and apply it through `ApplyManifest`. A `dump` of the variables to a bucket is not offered. A request past `expires_at` is refused. The runner deletes the request file when it is done. `overwrite: true` is only written after the console's double confirmation (BL-388 §5.9); the runner then also takes a fresh snapshot of the target before it writes.
+**Variables and configuration.** Brewless never reads variable values, also not during a restore. A restore with target kind `environment_variables` compares the snapshot's `config/env.dotenv` with the environment's current secret revision in the customer's account and reports the key names that are added, removed or changed (`restore.finished.data.variables`, `applied: false`). Only after the console's confirmation does the control plane write a second request with `"apply": true`, `names` (the keys the customer chose) and `revision` (the secret revision the compare ran against). `target.external_id` is the environment's secret id. The runner then writes a new revision of that secret itself: a chosen name takes the snapshot's value, a chosen name the snapshot lacks is removed, and every other name keeps today's value. If the secret has a newer revision than `revision`, the runner refuses with error `stale` and writes nothing. After an apply, `variables` also carries `revision` (the new version number), `keys` (every name in the new revision) and `checksum` (sha256 hex of the dotenv content written), so the control plane records the revision as it does for `env:push`, without reading a value. Before an apply the control plane makes room under Scaleway's limit of 20 versions per secret, as `EnvironmentSecrets` does; the runner never deletes a version. A configuration restore is a `dump` of `config/env-snapshot.json`: it holds no values, so the control plane may read it, show the manifest diff and apply it through `ApplyManifest`. A `dump` of the variables to a bucket is not offered.
+
+**Switching over** after a restore (a separate approval, not part of the restore) points the environment at the restored database or bucket. For a database it rewrites `DB_HOST`, `DB_PORT` and `DB_DATABASE` through the same path as a database failover (`DatabaseFailoverHandler`): the control plane writes a new revision of the environment's secret and holds its values in memory only for that write, never storing or logging them. That is the existing failover behaviour, outside the runner; moving it into the customer's account is a later step, not v1.
+
+A database the restore makes inside a Managed Database instance grants privilege `all` to the application's user that Brewless made (`<app>_<env>`). A user the customer made themselves gets no grant from Brewless. A request past `expires_at` is refused. The runner deletes the request file when it is done. `overwrite: true` is only written after the console's double confirmation (BL-388 §5.9); the runner then also takes a fresh snapshot of the target before it writes.
 
 ## Keys
 
@@ -293,9 +317,9 @@ A PostgreSQL restore runs `psql --single-transaction` and rewrites session `SET`
 
 These rules are part of the contract, because breaking them loses data:
 
-1. `forget` only runs in a `backup` run in which every item succeeded and the new snapshots passed `check`, and only on the destination where that held.
+1. `forget` only runs in `maintain`, and per item only on a destination whose newest `backup` run for that item succeeded and passed `check` (read from `runs/`); a `backup` run never forgets.
 2. `--keep-last` is never below 3, and pinned snapshots are always kept.
-3. `prune` only runs in `maintain`, never in a run that had a failure, and per destination with that destination's policy.
+3. `prune` only runs in `maintain`, on its weekly day, never in a run that had a failure, and per destination with that destination's policy.
 4. Under Object Lock, `forget` and `prune` delete objects that then stay as noncurrent versions until the lock period ends; the space is freed only after that. The runner never asks for a governance bypass.
 5. A secondary is only filled from a primary snapshot that passed `check`.
 

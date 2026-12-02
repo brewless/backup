@@ -28,7 +28,9 @@
         "dump",
         "test-destination",
         "recovery-key",
-        "remove-key"
+        "remove-key",
+        "pin",
+        "unpin"
       ]
     },
     "written_at": {
@@ -247,6 +249,19 @@
           }
         }
       }
+    },
+    "pin": {
+      "type": "object",
+      "required": [
+        "point"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "point": {
+          "type": "string",
+          "pattern": "^run:.+"
+        }
+      }
     }
   },
   "definitions": {
@@ -327,6 +342,34 @@
       "then": {
         "required": [
           "remove_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "pin"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "pin"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "unpin"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "pin"
         ]
       }
     }
