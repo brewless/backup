@@ -136,6 +136,43 @@
           "maximum": 28
         }
       }
+    },
+    "build_context": {
+      "description": "v2 (BL-401). Where the source archive of the live release waits, so the runner stores it as the build context of every recovery point. Null or absent: no build context is taken (Disaster Recovery is off for the environment, or the release came from a public repository).",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "release",
+            "git_sha",
+            "region",
+            "bucket",
+            "key"
+          ],
+          "properties": {
+            "release": {
+              "$ref": "#/definitions/ulid"
+            },
+            "git_sha": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{7,40}$"
+            },
+            "region": {
+              "type": "string"
+            },
+            "bucket": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^source/[^/]+/[0-9a-f]{7,40}\\.tar$"
+            }
+          }
+        }
+      ]
     }
   },
   "definitions": {

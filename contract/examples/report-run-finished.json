@@ -60,6 +60,23 @@
         "started_at": "2026-12-01T02:30:05Z",
         "finished_at": "2026-12-01T02:35:00Z",
         "error": null
+      },
+      {
+        "id": "01m4zwek75be66z5a1xnm9v2e1",
+        "kind": "build",
+        "name": "build",
+        "status": "successful",
+        "snapshot_ids": {
+          "01m9a2b3c4d5e6f7g8h9j0k1m2": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "01m9a2b3c4d5e6f7g8h9j0k1m3": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "bytes_read": 73400320,
+        "bytes_added": 0,
+        "files": 1,
+        "fallback": null,
+        "started_at": "2026-12-01T02:30:05Z",
+        "finished_at": "2026-12-01T02:35:00Z",
+        "error": null
       }
     ],
     "destinations": [
