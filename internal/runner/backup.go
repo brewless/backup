@@ -19,9 +19,24 @@ import (
 	"github.com/brewless/backup/internal/scrub"
 )
 
-// RunnerKeySecret is the Secret Manager name of the runner key.
+// RunnerKeySecret is the Secret Manager name of the runner key, for logs.
+// The runner reaches the secret only by its id (runnerKeySecretID).
 func (r *Runner) RunnerKeySecret() string {
 	return "brewless-backup-" + r.Plan.Application + "-" + r.Plan.EnvironmentSlug
+}
+
+// MinRunnerKeyLength is the shortest runner key the runner accepts; a
+// shorter one is the blank first version.
+const MinRunnerKeyLength = 32
+
+// runnerKeySecretID is the id the runner reads and writes its key by.
+// Without it the runner does not search: listing secrets is refused under
+// its Secret Manager condition, and it may reach no other secret.
+func (r *Runner) runnerKeySecretID() (string, error) {
+	if r.Env.RunnerKeySecretID == "" {
+		return "", fmt.Errorf("BB_RUNNER_KEY_SECRET_ID is not set: the runner reaches the runner key secret %s only by its id", r.RunnerKeySecret())
+	}
+	return r.Env.RunnerKeySecretID, nil
 }
 
 // ensureRunnerKey makes the runner key on the very first run and stores
@@ -31,12 +46,12 @@ func (r *Runner) ensureRunnerKey(ctx context.Context) error {
 	if r.Env.RepositoryPassword != "" {
 		return nil
 	}
-	secret, err := r.API.FindSecret(ctx, r.Env.Region, r.Env.ProjectID, r.RunnerKeySecret())
+	secretID, err := r.runnerKeySecretID()
 	if err != nil {
-		return fmt.Errorf("finding secret %s: %w", r.RunnerKeySecret(), err)
+		return err
 	}
 	// Another run may have made it already (and died before using it).
-	if data, err := r.API.AccessSecret(ctx, r.Env.Region, secret.ID, "latest"); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
+	if data, err := r.API.AccessSecret(ctx, r.Env.Region, secretID, "latest"); err == nil && len(strings.TrimSpace(string(data))) >= MinRunnerKeyLength {
 		r.Env.RepositoryPassword = strings.TrimSpace(string(data))
 		scrub.Default.Add(r.Env.RepositoryPassword)
 		r.log().Info("runner key found in Secret Manager")
@@ -44,7 +59,7 @@ func (r *Runner) ensureRunnerKey(ctx context.Context) error {
 	}
 	key := ids.RunnerKey()
 	scrub.Default.Add(key)
-	if _, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secret.ID, []byte(key)); err != nil {
+	if _, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secretID, []byte(key)); err != nil {
 		return fmt.Errorf("storing the runner key: %w", err)
 	}
 	r.Env.RepositoryPassword = key

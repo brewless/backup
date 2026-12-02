@@ -155,6 +155,13 @@ func (r *receiver) find(event string) []map[string]any {
 	return out
 }
 
+// reset forgets the reports received so far.
+func (r *receiver) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.bodies = nil
+}
+
 func (r *receiver) all() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -176,15 +183,12 @@ type fakeAPI struct {
 func newAPI(t *testing.T) *fakeAPI {
 	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, exportOK: true}
 	mux := http.NewServeMux()
+	// Listing secrets is refused, as Scaleway does under the runner's
+	// Secret Manager condition (a list names no secret; pilot, 2 December
+	// 2026): the runner must reach its key by id only.
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets", func(w http.ResponseWriter, r *http.Request) {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		name := r.URL.Query().Get("name")
-		var list []map[string]string
-		if id, ok := a.names[name]; ok {
-			list = append(list, map[string]string{"id": id, "name": name})
-		}
-		json.NewEncoder(w).Encode(map[string]any{"secrets": list})
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]any{"type": "permissions_denied", "message": "insufficient permissions"})
 	})
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets/{id}/versions", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()

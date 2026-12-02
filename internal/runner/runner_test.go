@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -356,5 +358,32 @@ func TestMergeDotenv(t *testing.T) {
 	}
 	if got := string(MergeDotenv(cur, snap, []string{})); got != string(cur) {
 		t.Fatalf("no names must keep today's dotenv, got:\n%s", got)
+	}
+}
+
+// The blank first version of the runner key secret means "no key yet";
+// the secret's id comes from BB_RUNNER_KEY_SECRET_ID, never from a search.
+func TestRunnerKeyFromEnvironment(t *testing.T) {
+	f := newFixture(t)
+	for _, c := range []struct{ file, want string }{
+		{"", ""},
+		{"\n", ""},
+		{"too-short-for-a-key", ""},
+		{"  RunnerKey/Abc+def0123456789XYZabc=\n", "RunnerKey/Abc+def0123456789XYZabc="},
+	} {
+		os.WriteFile(filepath.Join(f.env["BB_DEV_SECRETS_DIR"], "repository"), []byte(c.file), 0o600)
+		env, err := LoadEnv(func(k string) string { return f.env[k] })
+		if err != nil || env.RepositoryPassword != c.want {
+			t.Errorf("mounted %q: password %q (%v), want %q", c.file, env.RepositoryPassword, err, c.want)
+		}
+	}
+	r := f.runner(t, "backup")
+	if _, err := r.runnerKeySecretID(); err == nil || !strings.Contains(err.Error(), "BB_RUNNER_KEY_SECRET_ID") {
+		t.Fatalf("without the id: %v", err)
+	}
+	f.env["BB_RUNNER_KEY_SECRET_ID"] = " 4f5c2a1e-0000-4000-8000-000000000001 "
+	r = f.runner(t, "backup")
+	if id, err := r.runnerKeySecretID(); err != nil || id != "4f5c2a1e-0000-4000-8000-000000000001" {
+		t.Fatalf("id %q %v", id, err)
 	}
 }

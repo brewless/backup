@@ -109,7 +109,17 @@ func TestEndToEnd(t *testing.T) {
 	e.writePlan()
 	e.writeEnvSnapshot(dotenvID, 1)
 
+	// Without the secret's id the runner does not search for it.
 	r := e.run("backup")
+	if fin := e.hook.find("run.finished"); r.code != 3 || len(fin) != 1 ||
+		fin[0]["data"].(map[string]any)["error"].(map[string]any)["code"] != contract.ErrSecretMissing ||
+		!strings.Contains(fin[0]["data"].(map[string]any)["error"].(map[string]any)["message"].(string), "BB_RUNNER_KEY_SECRET_ID") {
+		t.Fatalf("backup without BB_RUNNER_KEY_SECRET_ID: exit %d\n%s", r.code, r.stdout)
+	}
+	e.hook.reset()
+	e.vars["BB_RUNNER_KEY_SECRET_ID"] = keySecret
+
+	r = e.run("backup")
 	t.Logf("first backup: exit %d in %s", r.code, r.dur)
 	if r.code != 0 {
 		t.Fatalf("backup exit %d:\n%s", r.code, r.stdout)

@@ -238,33 +238,6 @@ func (c *Client) Principal(ctx context.Context, accessKey string) (string, error
 
 // ---- Secret Manager (v1beta1) ----
 
-// Secret is a secret's identity.
-type Secret struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	ProjectID string `json:"project_id"`
-}
-
-// FindSecret looks a secret up by name in a project.
-func (c *Client) FindSecret(ctx context.Context, region, projectID, name string) (*Secret, error) {
-	var r struct {
-		Secrets []Secret `json:"secrets"`
-	}
-	q := url.Values{"name": {name}}
-	if projectID != "" {
-		q.Set("project_id", projectID)
-	}
-	if err := c.do(ctx, "GET", "/secret-manager/v1beta1/regions/"+region+"/secrets", q, nil, &r); err != nil {
-		return nil, err
-	}
-	for _, s := range r.Secrets {
-		if s.Name == name {
-			return &s, nil
-		}
-	}
-	return nil, &Error{Status: 404, Message: "secret " + name + " not found"}
-}
-
 // AccessSecret reads a revision ("latest" or a number) of a secret.
 func (c *Client) AccessSecret(ctx context.Context, region, secretID, revision string) ([]byte, error) {
 	var r struct {

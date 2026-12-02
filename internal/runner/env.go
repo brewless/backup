@@ -28,10 +28,15 @@ type Env struct {
 	SecretKey    string
 	// RepositoryPassword is the runner key; empty on the very first run.
 	RepositoryPassword string
-	WebhookURL         string
-	WebhookSecret      string
-	Deadline           time.Time
-	JobRunID           string
+	// RunnerKeySecretID is the runner key secret's id
+	// (BB_RUNNER_KEY_SECRET_ID). The runner reads and writes its key only
+	// by this id and never lists secrets: a list names no secret, so the
+	// runner's Secret Manager condition refuses it.
+	RunnerKeySecretID string
+	WebhookURL        string
+	WebhookSecret     string
+	Deadline          time.Time
+	JobRunID          string
 
 	SecretsDir string // /secrets
 	WorkDir    string
@@ -79,23 +84,24 @@ func LoadEnv(getenv func(string) string) (*Env, error) {
 		getenv = os.Getenv
 	}
 	e := &Env{
-		Organisation:  getenv("BB_ORGANISATION"),
-		Environment:   strings.ToLower(getenv("BB_ENVIRONMENT")),
-		Region:        getenv("BB_REGION"),
-		ProjectID:     getenv("BB_PROJECT_ID"),
-		StateBucket:   getenv("BB_STATE_BUCKET"),
-		StateRegion:   getenv("BB_STATE_REGION"),
-		StatePrefix:   getenv("BB_STATE_PREFIX"),
-		AccessKey:     getenv("BB_ACCESS_KEY"),
-		SecretKey:     getenv("BB_SECRET_KEY"),
-		WebhookURL:    getenv("BB_WEBHOOK_URL"),
-		WebhookSecret: getenv("BB_WEBHOOK_SECRET"),
-		SecretsDir:    "/secrets",
-		WorkDir:       "/var/lib/brewless-backup",
-		S3Endpoint:    getenv("BB_DEV_S3_ENDPOINT"),
-		PruneWeekday:  PruneWeekday,
-		APIBase:       getenv("BB_DEV_SCW_API"),
-		getenv:        getenv,
+		Organisation:      getenv("BB_ORGANISATION"),
+		Environment:       strings.ToLower(getenv("BB_ENVIRONMENT")),
+		Region:            getenv("BB_REGION"),
+		ProjectID:         getenv("BB_PROJECT_ID"),
+		RunnerKeySecretID: strings.TrimSpace(getenv("BB_RUNNER_KEY_SECRET_ID")),
+		StateBucket:       getenv("BB_STATE_BUCKET"),
+		StateRegion:       getenv("BB_STATE_REGION"),
+		StatePrefix:       getenv("BB_STATE_PREFIX"),
+		AccessKey:         getenv("BB_ACCESS_KEY"),
+		SecretKey:         getenv("BB_SECRET_KEY"),
+		WebhookURL:        getenv("BB_WEBHOOK_URL"),
+		WebhookSecret:     getenv("BB_WEBHOOK_SECRET"),
+		SecretsDir:        "/secrets",
+		WorkDir:           "/var/lib/brewless-backup",
+		S3Endpoint:        getenv("BB_DEV_S3_ENDPOINT"),
+		PruneWeekday:      PruneWeekday,
+		APIBase:           getenv("BB_DEV_SCW_API"),
+		getenv:            getenv,
 	}
 	if v := getenv("BB_DEV_SECRETS_DIR"); v != "" {
 		e.SecretsDir = v
@@ -161,6 +167,12 @@ func LoadEnv(getenv func(string) string) (*Env, error) {
 		e.RepositoryPassword = strings.TrimSpace(string(b))
 	} else {
 		e.RepositoryPassword = strings.TrimSpace(getenv("BB_REPOSITORY_PASSWORD"))
+	}
+	// The control plane makes the secret with one blank version (Scaleway
+	// cannot mount a secret without one); anything shorter than a key is
+	// that blank version, so this is the very first run.
+	if len(e.RepositoryPassword) < MinRunnerKeyLength {
+		e.RepositoryPassword = ""
 	}
 	scrub.Default.Add(e.RepositoryPassword)
 	if len(missing) > 0 {

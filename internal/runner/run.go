@@ -1022,13 +1022,13 @@ func (r *Runner) rotateKey(ctx context.Context, req *contract.Request) contract.
 	if r.Env.RepositoryPassword == "" {
 		return fail(contract.ErrSecretMissing, errors.New("there is no runner key to rotate yet; the first backup makes it"))
 	}
-	secret, err := r.API.FindSecret(ctx, r.Env.Region, r.Env.ProjectID, r.RunnerKeySecret())
+	secretID, err := r.runnerKeySecretID()
 	if err != nil {
-		return fail(secretCode(err), fmt.Errorf("finding secret %s: %w", r.RunnerKeySecret(), err))
+		return fail(contract.ErrSecretMissing, err)
 	}
 	// Another rotation since this job mounted the key: rotating again from
 	// the older key would leave the newer one behind.
-	latest, err := r.API.AccessSecret(ctx, r.Env.Region, secret.ID, "latest")
+	latest, err := r.API.AccessSecret(ctx, r.Env.Region, secretID, "latest")
 	if err != nil {
 		return fail(secretCode(err), fmt.Errorf("reading the runner key: %w", err))
 	}
@@ -1063,11 +1063,11 @@ func (r *Runner) rotateKey(ctx context.Context, req *contract.Request) contract.
 	}
 
 	r.SetItem("rotate key: secret")
-	rev, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secret.ID, []byte(password))
+	rev, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secretID, []byte(password))
 	if err != nil {
 		// The answer may be lost after Scaleway stored the version: then the
 		// new key is the runner key, and its key files must stay.
-		data, rev2, rerr := r.API.AccessSecretRevision(ctx, r.Env.Region, secret.ID, "latest")
+		data, rev2, rerr := r.API.AccessSecretRevision(ctx, r.Env.Region, secretID, "latest")
 		if rerr != nil || strings.TrimSpace(string(data)) != password {
 			return fail(secretCode(err), fmt.Errorf("storing the new runner key: %w", err))
 		}

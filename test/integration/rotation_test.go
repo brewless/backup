@@ -26,6 +26,7 @@ func TestRotateKey(t *testing.T) {
 	e.writePlan()
 	dests := []contract.Destination{p, sec}
 	secretID := e.api.secret("brewless-backup-app-production", []byte(e.password))
+	e.vars["BB_RUNNER_KEY_SECRET_ID"] = secretID
 	rootAccess, rootSecret := os.Getenv("BB_IT_S3_ACCESS"), os.Getenv("BB_IT_S3_SECRET")
 	runnerAccess, runnerSecret := os.Getenv("BB_IT_S3_RUNNER_ACCESS"), os.Getenv("BB_IT_S3_RUNNER_SECRET")
 	as := func(access, secret string) {
