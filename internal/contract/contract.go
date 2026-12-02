@@ -71,6 +71,8 @@ type Plan struct {
 	// Secret Manager of another region (the primary repository's), so a
 	// rebuild can open the repository when the environment's region is gone.
 	RunnerKeyMirror *KeyMirror `json:"runner_key_mirror,omitempty"`
+	// Consistent is application-consistent mode (BL-403); nil without it.
+	Consistent *Consistent `json:"consistent,omitempty"`
 }
 
 // KeyMirror names the region of the runner key's second copy. The secret
@@ -350,6 +352,9 @@ const (
 	EventKeyHandover       = "key.handover"
 	EventKeyRemoved        = "key.removed"
 	EventPointTagged       = "point.tagged"
+	// Application-consistent mode (BL-403): asked once, never resent.
+	EventMaintenanceDown = "maintenance.down"
+	EventMaintenanceUp   = "maintenance.up"
 )
 
 // Statuses.
@@ -415,6 +420,8 @@ type RunFinished struct {
 	Destinations []DestResult `json:"destinations"`
 	KitHash      *string      `json:"kit_hash"`
 	Error        *Error       `json:"error"`
+	// Maintenance says how application-consistent mode went; nil without it (BL-403).
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 }
 
 type ItemResult struct {
@@ -430,6 +437,8 @@ type ItemResult struct {
 	StartedAt   time.Time         `json:"started_at"`
 	FinishedAt  time.Time         `json:"finished_at"`
 	Error       *Error            `json:"error"`
+	// Consistent is true for a database taken while the application was in maintenance mode (BL-403).
+	Consistent *bool `json:"consistent,omitempty"`
 }
 
 type DestResult struct {
@@ -809,4 +818,23 @@ type NotIncluded struct {
 	Name   string `json:"name"`
 	Kind   string `json:"kind,omitempty"`
 	Reason string `json:"reason"`
+}
+
+// ---- application-consistent mode (BL-403) ----
+
+// Consistent is plan.json's "consistent".
+type Consistent struct {
+	// Scope is "databases" (down for the databases) or "run" (down until after the buckets).
+	Scope      string `json:"scope"`
+	MaxSeconds int    `json:"max_seconds"`
+}
+
+// Maintenance is run.finished's "maintenance".
+type Maintenance struct {
+	// Status is "down", "refused" or "failed".
+	Status  string     `json:"status"`
+	Reason  string     `json:"reason,omitempty"`
+	DownAt  *time.Time `json:"down_at"`
+	UpAt    *time.Time `json:"up_at"`
+	Seconds int        `json:"seconds"`
 }

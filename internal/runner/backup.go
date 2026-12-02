@@ -140,12 +140,15 @@ func (r *Runner) Backup(ctx context.Context) int {
 			fin.Items = append(fin.Items, res)
 			continue
 		}
+		// Application-consistent mode (consistent.go): down before the first database, up when its scope ends.
+		it = r.consistentStep(ctx, it, &fin)
 		r.SetItem(it.Name)
 		r.writeStatus(ctx)
 		r.log().Info("item started", "item", it.Name, "kind", it.Kind)
 		var o itemOutcome
 		if it.IsDatabase() {
 			o = r.backupDatabase(ctx, repo, primary.ID, it)
+			r.consistentResult(&o.result)
 		} else {
 			o = r.backupBucket(ctx, repo, primary.ID, it)
 		}
@@ -157,6 +160,7 @@ func (r *Runner) Backup(ctx context.Context) int {
 		logItem(r, o.result)
 		fin.Items = append(fin.Items, o.result)
 	}
+	r.consistentStep(ctx, contract.Item{}, &fin)
 	if !r.PastDeadline() {
 		r.SetItem("configuration")
 		o := r.backupConfig(ctx, repo, primary.ID, envRaw, envSnap)

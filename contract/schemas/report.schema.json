@@ -25,7 +25,9 @@
         "restore.finished",
         "key.handover",
         "key.removed",
-        "point.tagged"
+        "point.tagged",
+        "maintenance.down",
+        "maintenance.up"
       ]
     },
     "environment": {
@@ -163,6 +165,10 @@
         },
         "error": {
           "$ref": "#/definitions/error"
+        },
+        "consistent": {
+          "type": "boolean",
+          "description": "Taken while the application was in maintenance mode (BL-403); absent otherwise."
         }
       }
     },
@@ -220,6 +226,53 @@
         },
         "error": {
           "$ref": "#/definitions/error"
+        }
+      }
+    },
+    "maintenance": {
+      "type": "object",
+      "required": [
+        "status",
+        "down_at",
+        "up_at",
+        "seconds"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "down",
+            "refused",
+            "failed"
+          ],
+          "description": "down: the application was in maintenance mode; refused: the control plane said no; failed: no answer"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "down_at": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/time"
+            }
+          ]
+        },
+        "up_at": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/time"
+            }
+          ]
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
@@ -314,6 +367,16 @@
               },
               "error": {
                 "$ref": "#/definitions/error"
+              },
+              "maintenance": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/definitions/maintenance"
+                  }
+                ]
               }
             }
           }
@@ -644,6 +707,66 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "maintenance.down"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "scope",
+              "max_seconds"
+            ],
+            "properties": {
+              "scope": {
+                "enum": [
+                  "databases",
+                  "run"
+                ]
+              },
+              "max_seconds": {
+                "type": "integer",
+                "minimum": 60
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "maintenance.up"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "enum": [
+                  "done",
+                  "max_seconds",
+                  "failed"
+                ]
               }
             }
           }

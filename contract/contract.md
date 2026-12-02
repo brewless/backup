@@ -375,3 +375,20 @@ The hourly scheduler (:05) compares per environment the expected runs (from the 
 ## Leaving
 
 Brewless never deletes a repository bucket, a state bucket or a recovery key because a subscription ended or an environment was detached. Detaching offers two choices: the jobs keep running on their own (their reports then fail silently, and the customer pays the provider), or Brewless removes the jobs and the IAM applications and leaves the buckets and secrets. Removing the buckets is the customer's own act at Scaleway.
+
+## Application-consistent mode, change feed and key rotation
+
+Additions of BL-403 (Backups v2, phase 11). Each is optional: a control plane that does not write the field or the request, and a runner that does not know it, behave as before. Each sits behind its own setting in the control plane, off by default.
+
+### Application-consistent mode
+
+A database dump is consistent in itself, but the application may write between the dump of one database and the next, and while its buckets are read (see BL-388 §5.2). In application-consistent mode the runner asks the control plane to put the application in maintenance mode while it takes the databases, so that nothing writes in between. Waking the application costs the customer money and stops visitors, so the customer switches it on per environment (`backup.consistent: true` in brewless.yml); the control plane writes it into the plan only while its setting `brewless.backup.consistent_mode.enabled` is on.
+
+`plan.json` carries `"consistent": {"scope": "databases", "max_seconds": 1800}`, or nothing. `scope` is `databases` (maintenance mode from before the first database until after the last database) or `run` (until after the last bucket, before the configuration). `max_seconds` is the longest the application may stay in maintenance mode.
+
+1. Before the first database item the runner sends the report `maintenance.down` with `{"scope","max_seconds"}`, signed as every report, once and without the retries of other reports. The control plane answers `200` with `{"maintenance": "down"}` once the application is in maintenance mode, or `{"maintenance": "refused", "reason": "..."}`. Any other answer, or none within 70 seconds, is a refusal.
+2. While the application is down, the runner dumps every database directly (`dump`), also an item whose `method` is `native_export`: a native backup was made before the application went down and is not consistent with the rest. A database item taken while down has `"consistent": true` in its result.
+3. When the scope ends, at `max_seconds` at the latest, and when the run ends in any way, the runner sends `maintenance.up` with `{"reason": "done"|"max_seconds"|"failed"}`; the control plane answers `{"maintenance": "up"}`. An item still running at `max_seconds` goes on, without `"consistent": true`.
+4. `run.finished.data.maintenance` says how it went: `{"status": "down"|"refused"|"failed", "reason", "down_at", "up_at", "seconds"}`, or `null` without consistent mode. A refusal does not stop the backup: it is then an ordinary, crash-consistent backup, and the console says so.
+
+Neither event goes into `unreported` or is resent: a late `maintenance.down` must never put an application down. The control plane acts on `maintenance.down` only when its `at` is less than 2 minutes old and the run has not finished, and on `maintenance.up` whenever it comes. It brings the application back by itself when it hears `run.finished` or `run.refused` of that run, `max_seconds` plus 2 minutes after it went down, and in the hourly watch. Maintenance mode is the framework's own (Laravel: `php artisan down` and `up` through the command route of `brewless/laravel`, the same route `brewless command` uses); it reaches every container only when the application keeps its maintenance state in a shared store (Laravel: `APP_MAINTENANCE_DRIVER=cache` with a database or Redis cache store). Without that variable the control plane refuses with reason `maintenance_not_shared`.

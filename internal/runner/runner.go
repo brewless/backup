@@ -59,6 +59,8 @@ type Runner struct {
 	stopBeat   chan struct{}
 	beatDone   chan struct{}
 	selfExe    string
+	// consist is application-consistent mode for this run (consistent.go).
+	consist *consistent
 }
 
 // New prepares a run from the environment.
