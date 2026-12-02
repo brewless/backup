@@ -173,6 +173,26 @@
           }
         }
       ]
+    },
+    "runner_key_mirror": {
+      "description": "v2 (BL-401). The region of the runner key's second copy, the primary repository's region: the runner writes the key to the secret of the same name and path there. Null or absent: no copy.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "region"
+          ],
+          "properties": {
+            "region": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
     }
   },
   "definitions": {

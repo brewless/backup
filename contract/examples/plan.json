@@ -93,5 +93,8 @@
     "region": "fr-par",
     "bucket": "brewless-source-1f116b86341d-fr-par",
     "key": "source/privasearch/40f13e10683f.tar"
+  },
+  "runner_key_mirror": {
+    "region": "nl-ams"
   }
 }
