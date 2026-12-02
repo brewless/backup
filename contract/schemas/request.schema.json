@@ -30,7 +30,8 @@
         "recovery-key",
         "remove-key",
         "pin",
-        "unpin"
+        "unpin",
+        "restore-test"
       ]
     },
     "written_at": {
@@ -262,6 +263,144 @@
           "pattern": "^run:.+"
         }
       }
+    },
+    "restore_test": {
+      "type": "object",
+      "description": "A restore test (contract \"Restore tests\"): every database loaded into a temporary Serverless SQL Database and checked, a sample of every bucket read back. The runner removes nothing.",
+      "required": [
+        "point",
+        "destination",
+        "databases",
+        "buckets"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "point": {
+          "type": "string",
+          "pattern": "^run:.+"
+        },
+        "destination": {
+          "$ref": "#/definitions/ulid"
+        },
+        "databases": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": [
+              "item",
+              "target",
+              "expect_tables",
+              "row_tolerance_percent",
+              "row_minimum"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "item": {
+                "$ref": "#/definitions/ulid"
+              },
+              "target": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "kind",
+                  "name",
+                  "external_id",
+                  "database",
+                  "credentials"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/definitions/ulid"
+                  },
+                  "kind": {
+                    "const": "serverless_database"
+                  },
+                  "name": {
+                    "type": "string",
+                    "pattern": "^brewless-restore-test-"
+                  },
+                  "region": {
+                    "type": "string"
+                  },
+                  "external_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "database": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "credentials": {
+                    "const": "iam"
+                  }
+                }
+              },
+              "expect_tables": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "row_tolerance_percent": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "row_minimum": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "buckets": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": [
+              "item",
+              "sample"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "item": {
+                "$ref": "#/definitions/ulid"
+              },
+              "sample": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "max_object_bytes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      },
+      "anyOf": [
+        {
+          "properties": {
+            "databases": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "buckets": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
     }
   },
   "definitions": {
@@ -370,6 +509,20 @@
       "then": {
         "required": [
           "pin"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "restore-test"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "restore_test"
         ]
       }
     }

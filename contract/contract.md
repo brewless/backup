@@ -36,14 +36,14 @@ From the research in BL-388 §4.2 and §10. Phase 0 did not measure these (ADR 0
 | IAM application, runner | `brewless-backup-runner-<project12>` | The customer's organisation |
 | IAM application, restore | `brewless-backup-restore-<project12>` | The customer's organisation |
 | IAM application, prune | `brewless-backup-prune-<project12>` | The customer's organisation |
-| Runner key (restic password) | Secret `brewless-backup-<app>-<env>` | The environment's project, Secret Manager |
+| Runner key (restic password) | Secret `brewless-backup-<app>-<env>` under the path `/brewless-backup-key/<app>-<env>/`, made by the control plane with one blank version (Scaleway cannot mount a secret without a version); the runner's first `backup` run stores the key | The environment's project, Secret Manager |
 | Prune application key | Secrets `brewless-backup-<app>-<env>-prune-access-key` and `-prune-secret-key`, under the path `/brewless-backup-prune/<app>-<env>/` | Same. A path outside `/brewless-backup/`, so neither the runner's nor the restore's Secret Manager condition reaches it; mounted only in the `…-maintain` job |
 | Webhook secret | Secret `brewless-backup-<app>-<env>-webhook` | Same |
 | Credentials of a secondary destination | Secret `brewless-backup-dest-<destination ULID>` | Same; the control plane only holds the reference |
 | Database user for backups (Managed PostgreSQL/MySQL) | Secret `brewless-backup-<app>-<env>-db-<item10>`, user `brewless_backup` with read-only rights, made by the control plane | Same. `<item10>` is the last 10 characters of the item's ULID. Serverless SQL needs none: the runner signs in through IAM |
 | Image | `rg.<region>.scw.cloud/<namespace>/brewless-backup@sha256:...` | Mirrored into the customer's registry namespace; the source is `ghcr.io/brewless/brewless-backup` pinned by digest in `config/brewless.php` (`backup.image`, `backup.image_digest`) |
 
-Every secret above sits under the Secret Manager path `/brewless-backup/<app>-<env>/`, so the runner's IAM policy can be narrowed to that path (see "Identities").
+Every secret above sits under the Secret Manager path `/brewless-backup/<app>-<env>/` and is mounted into the jobs by Scaleway; no backup identity reads that folder through the API. The runner key alone sits under `/brewless-backup-key/<app>-<env>/`, the only folder the runner's IAM policy reaches (see "Identities"), and the prune key under `/brewless-backup-prune/<app>-<env>/`. A runner key made before BL-398 under `/brewless-backup/` is moved by the control plane on the next provisioning; its id stays.
 
 Every one of these resources is described as `Brewless backups for <app>/<env>`, so the customer recognises it in the Scaleway console. Brewless removes none of them by itself (see "Leaving").
 
@@ -73,7 +73,7 @@ Exit codes: 0 success, 2 partial (at least one item failed), 3 failed, 4 refused
 | `BB_STATE_REGION` | plain | The state bucket's region |
 | `BB_STATE_PREFIX` | plain | `<environment ULID>/` |
 | `BB_ACCESS_KEY`, `BB_SECRET_KEY` | Secret Manager | The key of the runner (or, for `run restore`, the restore) IAM application |
-| `BB_REPOSITORY_PASSWORD` | Secret Manager (`brewless-backup-<app>-<env>`), mounted as a file at `/secrets/repository` | The runner key. Absent on the very first run; `backup` then makes it (see "Keys") |
+| `BB_REPOSITORY_PASSWORD` | Secret Manager (`brewless-backup-<app>-<env>`), mounted as a file at `/secrets/repository` | The runner key. Blank on the very first run; `backup` then makes it (see "Keys") |
 | `BB_WEBHOOK_URL` | plain | `https://<central>/webhooks/backup/<organisation>/<environment>` |
 | `BB_WEBHOOK_SECRET` | Secret Manager | HMAC secret for the reports |
 | `BB_DEST_<ULID>_ACCESS_KEY`, `BB_DEST_<ULID>_SECRET_KEY` | Secret Manager | Credentials of each secondary destination, by the destination's ULID |
@@ -88,7 +88,7 @@ The runner signs S3 requests itself (SigV4, `s3.<region>.scw.cloud`) and calls S
 
 | IAM application | Permissions (scoped to the environment's project) | Used by |
 | --- | --- | --- |
-| `brewless-backup-runner-<project12>` | `ObjectStorageObjectsRead` on the source buckets and the state bucket; `ObjectStorageObjectsWrite` on the state bucket and the repository bucket; `ObjectStorageObjectsDelete` on the repository bucket (under Object Lock that only makes delete markers) and on `<prefix>runs/` and `<prefix>handover/` in the state bucket; `ServerlessSQLDatabaseReadOnly`; `RelationalDatabasesReadOnly` plus backup export; `SecretManagerSecretAccess` (read versions) and `SecretManagerSecretCreate` (add the first run's runner key with `CreateSecretVersion`; it also allows making new secrets), both with a resource-level condition `resource.name.startsWith("/brewless-backup/")` on the secret's path. **Unverified:** taken from Scaleway's documentation, not tested; checked on the first provisioning against Brewless's test account. If the condition does not hold, the runner can read every secret in its project, and the documentation says so | `backup`, `maintain`, `run` except restores |
+| `brewless-backup-runner-<project12>` | `ObjectStorageObjectsRead` on the source buckets and the state bucket; `ObjectStorageObjectsWrite` on the state bucket and the repository bucket; `ObjectStorageObjectsDelete` on the repository bucket (under Object Lock that only makes delete markers) and on `<prefix>runs/` and `<prefix>handover/` in the state bucket; `ServerlessSQLDatabaseReadOnly`; `RelationalDatabasesReadOnly` plus backup export; `SecretManagerSecretAccess` (read versions) and `SecretManagerSecretCreate` (add the first run's runner key with `CreateSecretVersion`; it also allows making new secrets), both with a resource-level condition `resource.name.startsWith("/brewless-backup-key/")` on the secret's path. All environments of a project share this application, so the condition cannot tell one environment's runner key from another's; the webhook secrets and keys stay out of its reach. With `backup.secrets: true` (off by default since 2 December 2026) the runner reads the environment's own secret `/brewless/<app>-<env>-env` for the configuration snapshot; that needs a rule for that one secret, `SecretManagerSecretAccess` with `resource.name == "/brewless/<app>-<env>-env"`, which the control plane does not add yet. It comes with the runner application per environment (BL-398), so that one environment's runner never reads another's variables; until then the snapshot holds no dotenv, also with `backup.secrets: true`. **Unverified:** taken from Scaleway's documentation, not tested; checked on the first provisioning against Brewless's test account. If the condition does not hold, the runner can read every secret in its project, and the documentation says so | `backup`, `maintain`, `run` except restores |
 | `brewless-backup-restore-<project12>` | Read on the repository bucket; read and write on the state bucket (`status.json`, `runs/`, `kit/`, and delete on `requests/`), granted when a restore starts and taken away when it ends; write only on the restore target Brewless names in the request (a new bucket or database it made for the restore, or the restore bucket for a download); for a variables restore or a restore with `credentials: "environment"`, `SecretManagerSecretAccess` (and for variables `SecretManagerSecretCreate`) with the condition `resource.name == "/brewless/<app>-<env>-env"`, granted for the restore only. Unverified: Scaleway documents `startsWith` on `resource.name`; an exact match is checked on the first provisioning, and the grant stays off until it holds | `run restore`, `run dump` |
 
 Bucket policies on the repository bucket allow only these applications (runner, restore and prune) to read and write objects (allow-only, like `ScalewayRuntime::isolateBackups`). Brewless's connection key may change the bucket's settings and policy but never read or write its objects; a bucket policy cannot name the account owner, who keeps access through the console's own rights. While an overwrite with `credentials: "environment"` runs (it runs as the runner, see `run`), the runner's policy gets one more rule: `SecretManagerSecretAccess` and `SecretManagerSecretCreate` with the condition `resource.name == "/brewless/<app>-<env>-env"`, the environment's own secret only: every secret Brewless keeps in the project sits in the one `/brewless` folder, including the build registry key with Brewless's connection secret, so a prefix match would reach them all. The control plane adds it when it starts the run and removes it when the run reports or the request expires.
@@ -196,7 +196,7 @@ The configuration of the environment as Brewless knows it, without a single secr
 }
 ```
 
-`secret.keys` are names only. The values reach the backup only when `plan.json` has `"secrets": true`: the runner then reads that revision of the secret in the customer's account and stores it in the snapshot as `config/env.dotenv`, encrypted by restic like everything else. Brewless never sees it.
+`secret.keys` are names only. The values reach the backup only when `plan.json` has `"secrets": true`, which the customer turns on (`backup.secrets: true`; the default is off): the runner then reads that revision of the secret in the customer's account and stores it in the snapshot as `config/env.dotenv`, encrypted by restic like everything else. Brewless never sees it.
 
 ### `status.json`
 
@@ -288,7 +288,7 @@ For anything other than a scheduled backup, the control plane writes `requests/<
 The restore `target`:
 - `id` (ULID, Brewless's own id of the target), `kind` (`bucket`, `serverless_database`, `managed_database`, `environment_variables`, `configuration`), `name`, `region`, `external_id`;
 - for a database, `database` and `credentials` as a plan item says them. For `secret` the control plane mounts the target's secret at `/secrets/db/<target id>` before it starts the run, as JSON `{"user","password","host","port","sslmode"}` (`host`, `port` and `sslmode` only for a Managed Database). With `environment` the runner signs in as the application's own user: it reads `DB_USERNAME` and `DB_PASSWORD` from the newest revision of the environment's secret (`target.secret`, its id) in the customer's account, and takes the host and port from the target (Serverless SQL by `external_id`; a Managed Database from `host` and `port`, which are not secret). The control plane never reads those values; the restore identity gets the same temporary `SecretManagerSecretAccess` on that secret as for a variables restore. `environment` is the default for a restore into a new database, so the restored data is owned by the application's user;
-- for a bucket, `prefix` (optional; restore under it).
+- for a bucket, `prefix` (optional; restore under it). Into the bucket the files came from, the control plane always sends a prefix that ends in `restore-<request id>/`, so nothing that stands is written over; the runner writes nothing outside `prefix`. `.` and `..` segments in `paths` and `prefix` are refused.
 
 Targets are Scaleway resources in the environment's project in v1. A bucket at another provider is a download or plain rclone from the Recovery Kit; the API refuses it as a target.
 
@@ -302,7 +302,7 @@ A database the restore makes inside a Managed Database instance grants privilege
 
 ## Keys
 
-- **The runner key** is the restic password of every repository of the environment (each destination is its own repository with its own master key; the same password opens a key file in each). The first `backup` run makes it (32 random bytes, base64) when `/secrets/repository` is absent, and stores it with `CreateSecretVersion` in `brewless-backup-<app>-<env>`, which the control plane made empty (see the IAM table for who can access it). The runner writes it before it initialises any repository, so a run that dies in between leaves a key without a repository, never the reverse.
+- **The runner key** is the restic password of every repository of the environment (each destination is its own repository with its own master key; the same password opens a key file in each). The first `backup` run makes it (32 random bytes, base64) when `/secrets/repository` is absent or blank (shorter than 32 characters after trimming), and stores it with `CreateSecretVersion` in `brewless-backup-<app>-<env>`, which the control plane made with one blank version, because Scaleway cannot mount a secret without one (see the IAM table for who can access it). The runner writes it before it initialises any repository, so a run that dies in between leaves a key without a repository, never the reverse.
 - **The recovery key** is a second restic key file in every repository, with a password the runner makes and that only the customer keeps. The handover:
   1. The browser makes an RSA-OAEP key pair (3072 bits, SHA-256) with WebCrypto, keeps the private key as a non-extractable `CryptoKey` in memory, and sends the public key (SPKI, base64) to the control plane.
   2. The control plane writes a `recovery-key` request with that public key (`"recovery_key": {"public_key": "...", "replaces": ["<key id>"]}`), valid 30 minutes, and starts `run`.
@@ -330,3 +330,42 @@ The hourly scheduler (:05) compares per environment the expected runs (from the 
 ## Leaving
 
 Brewless never deletes a repository bucket, a state bucket or a recovery key because a subscription ended or an environment was detached. Detaching offers two choices: the jobs keep running on their own (their reports then fail silently, and the customer pays the provider), or Brewless removes the jobs and the IAM applications and leaves the buckets and secrets. Removing the buckets is the customer's own act at Scaleway.
+
+## Restore tests
+
+A backup is only as good as its last restore. An environment whose policy has `restore_test.enabled` gets a restore test once a month, on `restore_test.day` (1–28), and the console's "Test now" or `brewless backup:test <env>` start one by hand (BL-402, BL-388 §5.11). Everything sits behind the control plane's `brewless.backup.restore_tests.enabled`; off, nothing below happens.
+
+The control plane first estimates what the test costs (Serverless SQL compute and storage for the hours the test may take, the job's vCPU and memory seconds, and €0.01 per GB of the dump bytes in the Recovery Kit read across regions) and refuses above `restore_test.max_cost_cents` (default 200), naming the estimate. Then, per test:
+
+1. **Identity.** The restore identity's key, its right to write (as for a restore), and for the test only `ServerlessSQLDatabaseReadWrite`, so it can sign in to the temporary databases as itself (`credentials: "iam"`). Taken back when the test ends, however it ends.
+2. **Targets.** Per PostgreSQL item of the recovery point, a new Serverless SQL Database in `fr-par` named `brewless-restore-test-<env10>-<test10>` (`<test10>` the last 10 characters of the test's ULID; a second database of one test gets `-2`, `-3`). Nothing of the environment's own is a target: not its database, not its secret, not its buckets.
+3. **Request.** `requests/<test ULID>.json` with `kind: "restore-test"`; the job `…-restore` is started with `run restore-test --request <id>`, as the restore identity.
+4. **Report.** The runner reports `restore.tested`, then `run.finished`.
+5. **Cleanup.** The control plane deletes the temporary databases and takes the grants back, also when the test failed, timed out or was cancelled. The hourly check removes any Serverless SQL Database whose name starts with `brewless-restore-test-` and that is older than 6 hours, writes that to the audit trail, and mails the owners when it found one.
+
+```json
+{"version": 1, "id": "01mat...", "environment": "01m4zwek...", "kind": "restore-test",
+ "written_at": "...", "expires_at": "...",
+ "restore_test": {"point": "run:59ee...", "destination": "01m9aaa...",
+   "databases": [{"item": "01m5005...", "target": {"id": "01mat...", "kind": "serverless_database",
+                  "name": "brewless-restore-test-…", "region": "fr-par", "external_id": "…", "database": "brewless-restore-test-…", "credentials": "iam"},
+                  "expect_tables": ["migrations"], "row_tolerance_percent": 10, "row_minimum": 1000}],
+   "buckets": [{"item": "01m5006...", "sample": 20, "max_object_bytes": 104857600}]}}
+```
+
+- `databases[].target` is a restore target (see "Requests from the control plane") and must be a `serverless_database` with `credentials: "iam"`, `external_id` and `database`. `expect_tables` are tables that must exist after the load; the control plane's framework adapter names them (Laravel: `migrations`). `row_tolerance_percent` (0–100) is how far an exact `count(*)` may lie from the estimate in the dump's meta; tables whose estimate is below `row_minimum` are not compared, because an estimate of a small table means little.
+- `buckets[].sample` (1–100) is how many objects the runner reads back; `max_object_bytes` leaves larger objects out of the sample (0: no limit).
+
+The runner, per database: loads the dump into its target exactly as a restore does (one transaction, session `SET`s made local), then checks
+- `restore`: the load succeeded;
+- `tables`: every `expect_tables` entry and every table named in the meta's `rows` exists;
+- `rows`: per table whose meta estimate is at least `row_minimum`, the exact `count(*)` lies within `row_tolerance_percent` of the estimate;
+- `extensions`: every extension of the meta is in `pg_extension`.
+
+A MySQL item is reported `skipped` with reason `not_supported_yet`. Per bucket: it reads `manifest/<name>.jsonl` from the bucket's snapshot, picks up to `sample` objects at random (no larger than `max_object_bytes`), streams each with `restic dump` into a hasher (nothing is written to disk) and compares it: with the manifest's checksum where there is one; otherwise the MD5 with an ETag that is not a multipart ETag; otherwise only the size, with reason `size_only`. The `sample` check passes when every object read back matches.
+
+The runner never drops, deletes or overwrites anything: not the temporary databases (the control plane removes them), not a bucket object, not a snapshot.
+
+`restore.tested` data: `{"request","status","point","destination","items":[…],"error"}`. `status` is `successful` when every item passed or was skipped, `partial` when some failed, `failed` when all failed or the test could not start. An item: `{"id","kind","name","status":"passed"|"failed"|"skipped","checks":[…],"bytes","objects","seconds","error"}`; a check: `{"name":"restore"|"tables"|"rows"|"extensions"|"sample","status":"passed"|"failed"|"skipped","expected","actual","tables","reason"}`. `expected` and `actual` are counts (tables, rows, extensions or objects); `tables` names at most ten tables that failed the check. A restore test reports counts and table names only, never an object key or a row.
+
+The control plane records the test as a run of kind `restore_test` with status `restore_verified` (every item passed or was skipped), `partial` or `failed`, and keeps the checks with the test. The console shows "Restore checked" apart from a successful backup.
