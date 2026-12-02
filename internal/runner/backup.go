@@ -110,18 +110,6 @@ func (r *Runner) Backup(ctx context.Context) int {
 		fin.Destinations = append(fin.Destinations, contract.DestResult{ID: primary.ID, Status: contract.StatusFailed, Error: cerr(code, err)})
 		return failRun(code, fmt.Errorf("primary destination: %w", err))
 	}
-	if r.abandoned {
-		for _, d := range p.Destinations {
-			if ok, err := r.preflight(ctx, d); err != nil || !ok {
-				continue
-			}
-			if rp, err := r.Repo(d, r.Env.RepositoryPassword); err == nil {
-				if err := rp.Unlock(ctx); err != nil {
-					r.log().Warn("restic unlock failed", "destination", d.ID, "error", err.Error())
-				}
-			}
-		}
-	}
 
 	envRaw, err := r.Store.EnvSnapshotRaw(ctx)
 	if err != nil && !s3.IsNotFound(err) {

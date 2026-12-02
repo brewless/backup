@@ -23,6 +23,8 @@ A PostgreSQL restore runs in one transaction (`psql --single-transaction`), with
 
 Exit codes: 0 success, 2 partial, 3 failed, 4 refused (overlap guard, wrong environment, a version too new, an expired request), 5 configuration error.
 
+Runs of one environment never overlap: `status.json` names the running run, with a heartbeat every minute, and another run refuses to start (exit 4) until that heartbeat is 10 minutes old. A run that finds an older heartbeat takes over: it records the dead run as `abandoned` and removes every restic lock from the environment's repositories (`restic unlock --remove-all`). A plain `unlock` would not do: restic counts a lock of another host stale only after 30 minutes, and the dead run's job ran on another host.
+
 ### Databases
 
 - **Native export** (Serverless SQL, Managed Database). The provider's newest backup is downloaded as a stream and converted with `pg_restore -f -` to plain SQL, which goes straight into `restic backup --stdin-from-command`. Nothing is written to disk and the database is not woken. If the newest native backup is older than 26 hours, the runner falls back to a direct dump and says so in the report.

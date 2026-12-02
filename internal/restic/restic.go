@@ -479,9 +479,12 @@ func (r *Repo) ChangeTags(ctx context.Context, sel, add, remove []string) error 
 	return err
 }
 
-// Unlock removes stale locks (older than 30 minutes or of a dead process).
+// Unlock removes every lock, also a fresh one of another host
+// (--remove-all). Only after a takeover: the overlap guard has proved that
+// no run of this environment is alive (contract "The overlap guard"), and
+// restic itself counts a lock of another host as stale only after 30 minutes.
 func (r *Repo) Unlock(ctx context.Context) error {
-	_, err := r.Run(ctx, Call{Args: []string{"unlock"}})
+	_, err := r.Run(ctx, Call{Args: []string{"unlock", "--remove-all"}})
 	return err
 }
 

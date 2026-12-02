@@ -197,14 +197,26 @@ func TestObjectLock(t *testing.T) {
 
 // T14: a run killed halfway leaves no snapshot; status.json still names
 // it; the next run after the stale period takes over, records it as
-// abandoned, unlocks and succeeds.
+// abandoned, removes the dead run's lock and succeeds. The dead run runs on
+// another host (its own UTS namespace, hostname dead-run-host), as a real
+// job does: restic counts that host's fresh lock stale only after 30
+// minutes, so only the takeover's `unlock --remove-all` lets check through.
 func TestInterruptedRun(t *testing.T) {
 	servers := pgServers(t)
 	e, it, _ := dbEnv(t, servers[len(servers)-1].host, 1500000)
 	p := e.destination("primary", "", 0)
 	e.writePlan()
+	ctx := context.Background()
+	locks := func() []string {
+		var keys []string
+		admin(t).List(ctx, p.Bucket, "repo/locks/", func(it s3.ListItem) error {
+			keys = append(keys, it.Key)
+			return nil
+		})
+		return keys
+	}
 
-	cmd := exec.Command(binary(t), "backup")
+	cmd := exec.Command("unshare", "--uts", "--", "sh", "-c", `hostname dead-run-host && exec "$0" backup`, binary(t))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + e.work, "TMPDIR=" + e.work}
 	for k, v := range e.vars {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -215,14 +227,24 @@ func TestInterruptedRun(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// Kill the whole process group (runner, restic, pg_dump) while pg_dump streams.
+	// Kill the whole process group (runner, restic, pg_dump) while pg_dump
+	// streams and restic holds its lock.
 	deadline := time.Now().Add(2 * time.Minute)
-	for !processRunning("pg_dump") && time.Now().Before(deadline) {
+	for (!processRunning("pg_dump") || len(locks()) == 0) && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	time.Sleep(300 * time.Millisecond)
 	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	cmd.Wait()
+	if len(locks()) == 0 {
+		t.Fatalf("the killed run left no restic lock; the takeover would prove nothing\n%s", out.String())
+	}
+	if l, _ := e.restic(p, e.password, "list", "locks", "--no-lock"); len(bytes.TrimSpace(l)) > 0 {
+		id := strings.Fields(string(l))[0]
+		if b, _ := e.restic(p, e.password, "cat", "lock", id, "--no-lock"); !bytes.Contains(b, []byte("dead-run-host")) {
+			t.Fatalf("the dead run's lock is not from another host: %s", b)
+		}
+	}
 
 	if n := len(e.snapshots(p, "item:"+it.ID, "part:data")); n != 0 {
 		t.Fatalf("the killed run left %d snapshots", n)
@@ -258,8 +280,8 @@ func TestInterruptedRun(t *testing.T) {
 	if !abandoned {
 		t.Fatal("the dead run was not reported as abandoned")
 	}
-	if locks, _ := e.restic(p, e.password, "list", "locks", "--no-lock"); len(bytes.TrimSpace(locks)) != 0 {
-		t.Fatalf("a lock was left: %s", locks)
+	if left := locks(); len(left) != 0 {
+		t.Fatalf("a lock was left: %v", left)
 	}
 	if n := len(e.snapshots(p, "item:"+it.ID, "part:data")); n != 1 {
 		t.Fatalf("%d snapshots after the takeover", n)

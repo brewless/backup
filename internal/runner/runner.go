@@ -218,6 +218,33 @@ func (r *Runner) Begin(ctx context.Context) error {
 	return nil
 }
 
+// ReleaseLocks removes every restic lock from the environment's
+// repositories after this run took over from a dead one (contract "The
+// overlap guard"), for every command: the dead run's lock would otherwise
+// stay until restic counts it stale after 30 minutes, and an exclusive
+// command (check, forget, prune, tag) would fail on it. A destination that
+// cannot be reached or has no repository yet is left alone; a failure is
+// logged and the command goes on, so its own restic call reports the lock.
+func (r *Runner) ReleaseLocks(ctx context.Context) {
+	if !r.abandoned || r.Plan == nil || r.Env.RepositoryPassword == "" {
+		return
+	}
+	for _, d := range r.Plan.Destinations {
+		if ok, err := r.preflight(ctx, d); err != nil || !ok {
+			continue
+		}
+		repo, err := r.Repo(d, r.Env.RepositoryPassword)
+		if err != nil {
+			continue
+		}
+		if err := repo.Unlock(ctx); err != nil {
+			r.log().Warn("restic unlock --remove-all failed", "destination", d.ID, "error", scrub.Default.String(err.Error()))
+			continue
+		}
+		r.log().Info("removed the dead run's restic locks", "destination", d.ID)
+	}
+}
+
 func (r *Runner) recordAbandoned(ctx context.Context, st *contract.Status) {
 	old := st.Running
 	r.log().Warn("previous run stopped sending heartbeats; taking over", "abandoned_run", old.RunID, "heartbeat_at", old.HeartbeatAt)

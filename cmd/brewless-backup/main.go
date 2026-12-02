@@ -176,6 +176,7 @@ func command(ctx context.Context, cmd string, args []string, stderr io.Writer) i
 	if err := r.Begin(ctx); err != nil {
 		return refusedOrCode(ctx, r, err)
 	}
+	r.ReleaseLocks(ctx)
 	switch cmd {
 	case "backup":
 		return r.Backup(ctx)
