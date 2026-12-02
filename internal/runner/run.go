@@ -89,6 +89,11 @@ func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
 		status, runErr = okStatus(rep.OK), rep.Error
 	case contract.RequestRecoveryKey:
 		status, runErr = r.recoveryKey(ctx, req)
+	case contract.RequestRotate:
+		// A full rotation (rotate.go, BL-403).
+		rep := r.rotate(ctx, req)
+		extra = append(extra, r.report(contract.EventRepositoryRotated, rep))
+		status, runErr = rep.Status, rep.Error
 	case contract.RequestPin, contract.RequestUnpin:
 		var rep contract.PointTagged
 		status, runErr, rep = r.pin(ctx, req, kind == contract.RequestPin)
@@ -135,6 +140,10 @@ func (r *Runner) pointSnapshots(ctx context.Context, repo *restic.Repo, point, i
 	snaps, err := repo.Snapshots(ctx, "run:"+run, "item:"+item)
 	if err != nil {
 		return nil, err
+	}
+	// What the change feed carried into this point (changefeed.go).
+	if done, cerr := r.completePoint(ctx, repo, point, item, snaps); cerr == nil {
+		snaps = done
 	}
 	if len(snaps) == 0 {
 		return nil, fmt.Errorf("no snapshots of item %s in recovery point %s", item, point)

@@ -32,7 +32,8 @@
         "rotate-key",
         "pin",
         "unpin",
-        "restore-test"
+        "restore-test",
+        "rotate"
       ]
     },
     "written_at": {
@@ -424,6 +425,37 @@
           }
         }
       ]
+    },
+    "rotate": {
+      "description": "Full rotation (BL-403): every destination is copied into a new repository, with a new master key, under the prefix named here.",
+      "type": "object",
+      "required": [
+        "destinations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "destinations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "prefix"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/definitions/ulid"
+              },
+              "prefix": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,100}$"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "definitions": {
@@ -631,6 +663,20 @@
       "then": {
         "required": [
           "restore_test"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "rotate"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rotate"
         ]
       }
     }

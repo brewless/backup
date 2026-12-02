@@ -193,6 +193,64 @@
           }
         }
       ]
+    },
+    "consistent": {
+      "description": "Application-consistent mode (BL-403). Absent or null: the runner takes the databases as they are. Present: the runner asks the control plane to put the application in maintenance mode before the first database and to bring it back after the last database (scope databases) or after the last bucket (scope run), and at the latest after max_seconds.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "scope",
+            "max_seconds"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "enum": [
+                "databases",
+                "run"
+              ]
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 14400
+            }
+          }
+        }
+      ]
+    },
+    "change_feed": {
+      "description": "The change feed (BL-403): bucket items read through the Object Storage log in Cockpit. Absent or null: every bucket is read in full on every run.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "items",
+            "full_weekday"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ulid"
+              }
+            },
+            "full_weekday": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 6
+            }
+          }
+        }
+      ]
     }
   },
   "definitions": {

@@ -171,6 +171,7 @@ type fakeAPI struct {
 	backups  map[string][]map[string]any
 	exportOK bool
 	files    map[string][]byte // download path → content
+	logs     []string          // Object Storage log lines Cockpit's Loki answers with (change feed)
 	// databases are Serverless SQL Databases by id: their endpoint, as the API names it.
 	databases map[string]string
 	// instanceDatabases are the logical databases of a Managed Database instance by id (BL-398).
@@ -180,6 +181,19 @@ type fakeAPI struct {
 func newAPI(t *testing.T) *fakeAPI {
 	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, databases: map[string]string{}, instanceDatabases: map[string][]string{}, exportOK: true}
 	mux := http.NewServeMux()
+	// Cockpit: the logs data source and its Loki, for the change feed (BL-403).
+	mux.HandleFunc("/cockpit/v1/regions/{region}/data-sources", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"data_sources": []map[string]string{{"type": "logs", "url": a.URL + "/loki/" + r.PathValue("region")}}})
+	})
+	mux.HandleFunc("/loki/{region}/loki/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		values := [][2]string{}
+		for i, l := range a.logs {
+			values = append(values, [2]string{fmt.Sprint(time.Now().Add(-time.Minute).UnixNano() + int64(i)), l})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{map[string]any{"stream": map[string]string{}, "values": values}}}})
+	})
 	mux.HandleFunc("GET /rdb/v1/regions/{region}/instances/{id}/databases", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		names := a.instanceDatabases[r.PathValue("id")]

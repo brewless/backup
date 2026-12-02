@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "01mab7r0tat300000000000000",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "kind": "rotate",
+  "written_at": "2026-12-03T10:00:00Z",
+  "expires_at": "2026-12-03T11:00:00Z",
+  "rotate": {
+    "destinations": [
+      {
+        "id": "01m9aaa0000000000000000000",
+        "prefix": "../repo"
+      },
+      {
+        "id": "01m9bbb0000000000000000000",
+        "prefix": "privasearch-production-r20261203"
+      }
+    ]
+  }
+}

@@ -71,6 +71,10 @@ type Plan struct {
 	// Secret Manager of another region (the primary repository's), so a
 	// rebuild can open the repository when the environment's region is gone.
 	RunnerKeyMirror *KeyMirror `json:"runner_key_mirror,omitempty"`
+	// Consistent is application-consistent mode (BL-403); nil without it.
+	Consistent *Consistent `json:"consistent,omitempty"`
+	// ChangeFeed names the buckets read through the Object Storage log (BL-403); nil without it.
+	ChangeFeed *ChangeFeed `json:"change_feed,omitempty"`
 }
 
 // KeyMirror names the region of the runner key's second copy. The secret
@@ -368,6 +372,11 @@ const (
 	EventKeyHandover       = "key.handover"
 	EventKeyRemoved        = "key.removed"
 	EventPointTagged       = "point.tagged"
+	// Application-consistent mode (BL-403): asked once, never resent.
+	EventMaintenanceDown = "maintenance.down"
+	EventMaintenanceUp   = "maintenance.up"
+	// EventRepositoryRotated ends a full rotation (BL-403).
+	EventRepositoryRotated = "repository.rotated"
 )
 
 // Statuses.
@@ -433,6 +442,8 @@ type RunFinished struct {
 	Destinations []DestResult `json:"destinations"`
 	KitHash      *string      `json:"kit_hash"`
 	Error        *Error       `json:"error"`
+	// Maintenance says how application-consistent mode went; nil without it (BL-403).
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 }
 
 type ItemResult struct {
@@ -448,6 +459,10 @@ type ItemResult struct {
 	StartedAt   time.Time         `json:"started_at"`
 	FinishedAt  time.Time         `json:"finished_at"`
 	Error       *Error            `json:"error"`
+	// Consistent is true for a database taken while the application was in maintenance mode (BL-403).
+	Consistent *bool `json:"consistent,omitempty"`
+	// ChangeFeed says how a bucket of the plan's change_feed was taken (BL-403).
+	ChangeFeed *FeedResult `json:"change_feed,omitempty"`
 	// Databases is set for an item with databases "all": one entry per
 	// logical database (BL-398).
 	Databases []DatabaseResult `json:"databases,omitempty"`
@@ -581,6 +596,8 @@ type Request struct {
 	RemoveKey       *RemoveKeyRequest       `json:"remove_key,omitempty"`
 	// Pin is the body of both pin and unpin.
 	Pin *PointRequest `json:"pin,omitempty"`
+	// Rotate is the body of a full rotation (BL-403).
+	Rotate *RotateRequest `json:"rotate,omitempty"`
 	// RestoreTest is the body of a restore-test request (restoretest.go).
 	RestoreTest *RestoreTestRequest `json:"restore_test,omitempty"`
 }
@@ -666,6 +683,8 @@ const (
 	RequestRemoveKey       = "remove-key"
 	RequestPin             = "pin"
 	RequestUnpin           = "unpin"
+	// RequestRotate copies every destination into a new repository with a new master key (BL-403).
+	RequestRotate = "rotate"
 )
 
 // MaintainRequests are the kinds `maintain --request <id>` runs: every
@@ -719,6 +738,15 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 		ok = r.RecoveryKey != nil
 	case RequestRemoveKey:
 		ok = r.RemoveKey != nil
+	case RequestRotate:
+		ok = r.Rotate != nil && len(r.Rotate.Destinations) > 0
+		if ok {
+			for _, d := range r.Rotate.Destinations {
+				if !ids.IsULID(d.ID) || !validPrefix(d.Prefix) {
+					return &r, fmt.Errorf("request %s: destination %q with prefix %q", r.ID, d.ID, d.Prefix)
+				}
+			}
+		}
 	case RequestRestoreTest:
 		ok = r.RestoreTest != nil
 		if ok {
@@ -854,4 +882,107 @@ type NotIncluded struct {
 	Name   string `json:"name"`
 	Kind   string `json:"kind,omitempty"`
 	Reason string `json:"reason"`
+}
+
+// ---- application-consistent mode (BL-403) ----
+
+// Consistent is plan.json's "consistent".
+type Consistent struct {
+	// Scope is "databases" (down for the databases) or "run" (down until after the buckets).
+	Scope      string `json:"scope"`
+	MaxSeconds int    `json:"max_seconds"`
+}
+
+// Maintenance is run.finished's "maintenance".
+type Maintenance struct {
+	// Status is "down", "refused" or "failed".
+	Status  string     `json:"status"`
+	Reason  string     `json:"reason,omitempty"`
+	DownAt  *time.Time `json:"down_at"`
+	UpAt    *time.Time `json:"up_at"`
+	Seconds int        `json:"seconds"`
+}
+
+// ---- full rotation (BL-403) ----
+
+// RotateRequest names the new prefix of every destination.
+type RotateRequest struct {
+	Destinations []RotateDestination `json:"destinations"`
+}
+
+type RotateDestination struct {
+	ID     string `json:"id"`
+	Prefix string `json:"prefix"`
+}
+
+// RepositoryRotated is the data of repository.rotated.
+type RepositoryRotated struct {
+	Request      string               `json:"request"`
+	Status       string               `json:"status"`
+	Revision     *int                 `json:"revision"`
+	Destinations []RotatedDestination `json:"destinations"`
+	// KeyIDs are the key files the new password got in the old repositories.
+	KeyIDs map[string]string `json:"key_ids"`
+	Error  *Error            `json:"error"`
+}
+
+type RotatedDestination struct {
+	ID              string  `json:"id"`
+	OldPrefix       string  `json:"old_prefix"`
+	NewPrefix       string  `json:"new_prefix"`
+	Status          string  `json:"status"`
+	RepositoryID    *string `json:"repository_id"`
+	RepositoryBytes *int64  `json:"repository_bytes"`
+	Snapshots       int     `json:"snapshots"`
+	Error           *Error  `json:"error"`
+}
+
+// validPrefix keeps a new prefix inside its bucket: letters, digits, dots,
+// dashes and underscores, never "." or "..".
+func validPrefix(p string) bool {
+	if p == "" || len(p) > 100 || p == "." || p == ".." {
+		return false
+	}
+	for _, c := range p {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- change feed (BL-403) ----
+
+// ChangeFeed is plan.json's "change_feed".
+type ChangeFeed struct {
+	// Items are the bucket items read through the change feed.
+	Items []string `json:"items"`
+	// FullWeekday is the day (0 Sunday, in the plan's timezone) every item is taken in full.
+	FullWeekday int `json:"full_weekday"`
+}
+
+// Has reports whether an item is read through the change feed.
+func (c *ChangeFeed) Has(item string) bool {
+	if c == nil {
+		return false
+	}
+	for _, id := range c.Items {
+		if id == item {
+			return true
+		}
+	}
+	return false
+}
+
+// FeedResult is an item result's "change_feed".
+type FeedResult struct {
+	// Mode is "full" (the whole bucket was read) or "feed" (only what the log names).
+	Mode string `json:"mode"`
+	// Reason says why a run read in full: reconcile, first, log_window, log_unreadable, unknown_key, off.
+	Reason string `json:"reason,omitempty"`
+	// Carried is true when nothing changed and the previous snapshot stands for this point.
+	Carried bool `json:"carried"`
+	// ShardsCarried counts the shards of a sharded bucket that nothing changed in.
+	ShardsCarried int `json:"shards_carried"`
+	Changes       int `json:"changes"`
 }

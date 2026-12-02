@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "event": "repository.rotated",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "run_id": "7b1f2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+  "at": "2026-12-03T10:41:12Z",
+  "data": {
+    "request": "01mab7r0tat300000000000000",
+    "status": "successful",
+    "revision": 4,
+    "destinations": [
+      {"id": "01m9aaa0000000000000000000", "old_prefix": "repo", "new_prefix": "repo-r20261203", "status": "successful",
+       "repository_id": "9f2c0d1e", "repository_bytes": 1830291002, "snapshots": 94, "error": null}
+    ],
+    "key_ids": {"01m9aaa0000000000000000000": "4d5e6f70"},
+    "error": null
+  }
+}
