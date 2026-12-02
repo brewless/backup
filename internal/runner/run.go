@@ -31,13 +31,27 @@ import (
 	"github.com/brewless/backup/internal/scw"
 )
 
-// RunRequest is `run <kind> --request <id>`: read and check the request,
-// do it, report, delete the request.
+// RunRequest is `run <kind> --request <id>` and `maintain --request <id>`
+// (kind ""; read from the request): read and check the request, do it,
+// report, delete the request. The kinds that delete or replace repository
+// files (contract.MaintainRequests) run only under maintain, as the prune
+// identity; every other kind only under run.
 func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
-	fin := contract.RunFinished{Command: "run", StartedAt: r.Started}
+	fin := contract.RunFinished{Command: r.Command, StartedAt: r.Started}
 	raw, err := r.Store.RequestRaw(ctx, requestID)
 	if err != nil {
 		fin.Status, fin.Error = contract.StatusFailed, cerr(contract.ErrPlan, fmt.Errorf("reading request %s: %w", requestID, err))
+		return r.Finish(ctx, fin, nil, nil)
+	}
+	if kind == "" {
+		if kind, err = contract.RequestKind(raw); err != nil {
+			fin.Status, fin.Error = contract.StatusFailed, cerr(contract.ErrPlan, err)
+			return r.Finish(ctx, fin, nil, nil)
+		}
+	}
+	if contract.MaintainRequests[kind] != (r.Command == "maintain") {
+		fin.Status, fin.Error = contract.StatusFailed, &contract.Error{Code: contract.ErrPlan,
+			Message: fmt.Sprintf("a %s request does not run under %s", kind, r.Command)}
 		return r.Finish(ctx, fin, nil, nil)
 	}
 	req, err := contract.ParseRequest(raw, r.Env.Environment, kind)
@@ -71,6 +85,10 @@ func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
 		status, runErr = okStatus(rep.OK), rep.Error
 	case contract.RequestRecoveryKey:
 		status, runErr = r.recoveryKey(ctx, req)
+	case contract.RequestPin, contract.RequestUnpin:
+		var rep contract.PointTagged
+		status, runErr, rep = r.pin(ctx, req, kind == contract.RequestPin)
+		extra = append(extra, r.report(contract.EventPointTagged, rep))
 	case contract.RequestRemoveKey:
 		rep := r.removeKey(ctx, req)
 		extra = append(extra, r.report(contract.EventKeyRemoved, rep))
@@ -802,15 +820,20 @@ func (r *Runner) testDestination(ctx context.Context, id string) contract.Destin
 	return out
 }
 
-// Probe runs the capability test: PUT, GET, LIST, DELETE on a test
-// prefix, versioning, Object Lock and its mode, and a multipart upload.
+// ProbePrefix is where the capability test writes and deletes, under the
+// repository's prefix: besides locks/, the one place the runner may
+// delete (contract "Identities").
+const ProbePrefix = ".brewless-test/"
+
+// Probe runs the capability test: PUT, GET, LIST, DELETE on a test prefix,
+// versioning, Object Lock and its mode, and a multipart upload.
 func Probe(ctx context.Context, c *s3.Client, d contract.Destination, runID string) (contract.Capabilities, error) {
 	var caps contract.Capabilities
 	base := strings.Trim(d.Prefix, "/")
 	if base != "" {
 		base += "/"
 	}
-	key := base + ".brewless-test/" + runID
+	key := base + ProbePrefix + runID
 	data := []byte("brewless-backup capability test " + runID)
 	if _, err := c.Put(ctx, d.Bucket, key, data, nil); err != nil {
 		return caps, fmt.Errorf("PUT: %w", err)
@@ -825,7 +848,7 @@ func Probe(ctx context.Context, c *s3.Client, d contract.Destination, runID stri
 	}
 	caps.Get = true
 	found := false
-	if err := c.List(ctx, d.Bucket, base+".brewless-test/", func(it s3.ListItem) error {
+	if err := c.List(ctx, d.Bucket, base+ProbePrefix, func(it s3.ListItem) error {
 		if it.Key == key {
 			found = true
 		}
@@ -864,8 +887,11 @@ func Probe(ctx context.Context, c *s3.Client, d contract.Destination, runID stri
 // ---- keys ----
 
 // recoveryKey adds a recovery key to every destination's repository and
-// hands it over encrypted. On any failure the keys it added are removed
-// again, so a recovery key is either in every repository or in none.
+// hands it over encrypted. On a failure nothing is handed over: the keys
+// already added stay, because the runner may not delete key files
+// (contract "Identities"). Their password lived only in this process and
+// was never shown, so they open nothing; the run's log names them, and a
+// remove-key request (maintain --request) takes them away.
 func (r *Runner) recoveryKey(ctx context.Context, req *contract.Request) (string, *contract.Error) {
 	pub := req.RecoveryKey.PublicKey
 	if _, err := keys.ParsePublicKey(pub); err != nil {
@@ -873,12 +899,9 @@ func (r *Runner) recoveryKey(ctx context.Context, req *contract.Request) (string
 	}
 	password := newRecoveryPassword()
 	added := map[string]string{}
-	repos := map[string]*restic.Repo{}
 	undo := func() {
-		for id, kid := range added {
-			if err := repos[id].KeyRemove(ctx, kid); err != nil {
-				r.log().Warn("could not remove a half-made recovery key", "destination", id, "key", kid)
-			}
+		for _, id := range sortedKeys(added) {
+			r.log().Warn("recovery key not handed over; its key file stays until a remove-key request", "destination", id, "key", added[id])
 		}
 	}
 	for _, d := range r.Plan.Destinations {
@@ -900,7 +923,7 @@ func (r *Runner) recoveryKey(ctx context.Context, req *contract.Request) (string
 			undo()
 			return contract.StatusFailed, cerr(classifyDest(err, contract.ErrInternal), fmt.Errorf("destination %s: %w", d.ID, err))
 		}
-		added[d.ID], repos[d.ID] = kid, repo
+		added[d.ID] = kid
 	}
 	ct, err := keys.Encrypt(pub, password)
 	if err != nil {

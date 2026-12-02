@@ -8,6 +8,16 @@ Each destination is its own restic repository (format 2, zstd) at `s3:<endpoint>
 
 Every repository of an environment opens with the **runner key**, and, after the handover, with the customer's **recovery key**: two key files over one master key per repository.
 
+### Who deletes what
+
+| Under the prefix | Written by | Deleted by |
+| --- | --- | --- |
+| `config`, `keys/`, `data/`, `index/`, `snapshots/` | the runner (`backup`, `run`, `restic copy`); `maintain` for a tag change | `maintain` only, as the prune identity: `forget` (`snapshots/`), `prune` (`data/`, `index/`), pin and unpin (`snapshots/`, a tag change writes a new snapshot file and removes the old one), `remove-key` (`keys/`) |
+| `locks/` | restic, in every command | restic, in every command: one of the two places the runner may delete |
+| `.brewless-test/<run id>`, `….multipart` | `run test-destination` | the same run, right after: the other place the runner may delete |
+
+The repository bucket's policy enforces the runner's part. On a Bunny Storage secondary it cannot: a storage zone has one password, which the runner and `maintain` share.
+
 ## Snapshots
 
 All snapshots have host `brewless-backup` and these tags: `bb`, `env:<environment ULID>`, `run:<run id>`, `item:<item ULID>`, `kind:<kind>`. A **recovery point** is the set of snapshots that share a `run:` tag.
@@ -20,7 +30,7 @@ All snapshots have host `brewless-backup` and these tags: `bb`, `env:<environmen
 | Bucket, sharded | root shard: top-level objects and the manifest; one snapshot per top-level prefix `/buckets/<name>/<prefix>/…` | `shard:/`, `shard:<prefix>/` (a comma in a prefix is written `%2C`) |
 | Configuration | `/config/env-snapshot.json`, `/config/env.dotenv` (when secrets are included) | `kind:config`, `item:<environment ULID>` |
 | Before an overwriting restore | `/db/<target>.pre-restore.sql` | `pre-restore` |
-| Pinned | any of the above | `pinned` |
+| Pinned | any of the above | `pinned`, added and removed only by `maintain --request` |
 
 restic records the absolute path it read in a snapshot's `paths` (for example `/var/lib/brewless-backup/src/buckets/<name>`). The tree inside the snapshot holds the relative layout above. Tools match on the tree, or on the part of a path from `/db/`, `/buckets/`, `/manifest/` or `/config` on.
 

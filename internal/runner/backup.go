@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/brewless/backup/internal/bucket"
 	"github.com/brewless/backup/internal/contract"
 	"github.com/brewless/backup/internal/db"
 	"github.com/brewless/backup/internal/ids"
@@ -207,15 +206,8 @@ func (r *Runner) Backup(ctx context.Context) int {
 			pres.Checked = true
 		}
 	}
-	// Retention safety rule 1: forget only when every item succeeded and
-	// the check passed, and only on this destination.
-	if allOK && pres.Checked {
-		n, err := r.forget(ctx, repo, p.RetentionFor(primary))
-		pres.Forgotten = n
-		if err != nil {
-			pres.Status, pres.Error = contract.StatusPartial, cerr(classifyDest(err, contract.ErrInternal), fmt.Errorf("forget: %w", err))
-		}
-	}
+	// A backup never forgets (retention safety rule 1): the runner may not
+	// delete outside locks/; maintain forgets as the prune identity.
 	ds, repoID, repoBytes := r.statsFor(ctx, repo)
 	pres.RepositoryID, pres.RepositoryBytes = repoID, repoBytes
 	if pres.Checked && allOK {
@@ -364,48 +356,8 @@ func (r *Runner) missingFromRun(ctx context.Context, repo *restic.Repo, items []
 	return strings.Join(missing, ", ")
 }
 
-// forget applies a policy once per item and part (and shard), selected by
-// tags with --group-by ” (contract "Inside a repository"). Groups are
-// found from the snapshots of this environment; pre-restore snapshots are
-// left alone.
-func (r *Runner) forget(ctx context.Context, repo *restic.Repo, pol contract.Retention) (int, error) {
-	snaps, err := repo.Snapshots(ctx, "env:"+r.Env.Environment)
-	if err != nil {
-		return 0, err
-	}
-	groups := map[string][]string{}
-	for _, s := range snaps {
-		if s.HasTag("pre-restore") {
-			continue
-		}
-		item, ok := s.Tag("item")
-		if !ok {
-			continue
-		}
-		sel := []string{"env:" + r.Env.Environment, "item:" + item}
-		if sh, ok := s.Tag("shard"); ok {
-			sel = append(sel, bucket.ShardTag(sh))
-		}
-		if part, ok := s.Tag("part"); ok {
-			sel = append(sel, "part:"+part)
-		}
-		groups[strings.Join(sel, ",")] = sel
-	}
-	policy := restic.Policy{Last: pol.Last, Hourly: pol.Hourly, Daily: pol.Daily, Weekly: pol.Weekly, Monthly: pol.Monthly, Yearly: pol.Yearly}
-	total := 0
-	var errs []error
-	for _, k := range sortedKeys(groups) {
-		n, err := repo.Forget(ctx, groups[k], policy)
-		total += n
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return total, errors.Join(errs...)
-}
-
 // fillSecondary copies the primary's snapshots of this environment into a
-// secondary, checks it and applies its own retention.
+// secondary and checks it. Its own retention is applied by maintain.
 func (r *Runner) fillSecondary(ctx context.Context, primary, d contract.Destination, allOK bool) (contract.DestResult, *contract.DestStatus) {
 	res := contract.DestResult{ID: d.ID, Status: contract.StatusFailed}
 	repo, err := r.ensureRepo(ctx, d, &primary)
@@ -434,13 +386,6 @@ func (r *Runner) fillSecondary(ctx context.Context, primary, d contract.Destinat
 	}
 	res.Checked = true
 	res.Status = contract.StatusSuccessful
-	if allOK {
-		n, err := r.forget(ctx, repo, r.Plan.RetentionFor(d))
-		res.Forgotten = n
-		if err != nil {
-			res.Status, res.Error = contract.StatusPartial, cerr(classifyDest(err, contract.ErrInternal), fmt.Errorf("forget: %w", err))
-		}
-	}
 	ds, id, b := r.statsFor(ctx, repo)
 	res.RepositoryID, res.RepositoryBytes = id, b
 	if b != nil && *b > before {

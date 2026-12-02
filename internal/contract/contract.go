@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/brewless/backup/internal/ids"
+	"strings"
 	"time"
+
+	"github.com/brewless/backup/internal/ids"
 )
 
 // Version is the major version of every document this runner reads and writes.
@@ -306,6 +308,7 @@ const (
 	EventRestoreFinished   = "restore.finished"
 	EventKeyHandover       = "key.handover"
 	EventKeyRemoved        = "key.removed"
+	EventPointTagged       = "point.tagged"
 )
 
 // Statuses.
@@ -465,6 +468,24 @@ type KeyHandover struct {
 	KeyIDs     map[string]string `json:"key_ids"`
 }
 
+// PointTagged is the data of point.tagged: a pin or unpin per destination.
+type PointTagged struct {
+	Request      string         `json:"request"`
+	Point        string         `json:"point"`
+	Pinned       bool           `json:"pinned"`
+	Destinations []PointTagDest `json:"destinations"`
+}
+
+// PointTagDest is one destination of point.tagged, the first fields of a
+// run.finished destination; Status is successful or failed.
+type PointTagDest struct {
+	ID              string  `json:"id"`
+	Status          string  `json:"status"`
+	RepositoryID    *string `json:"repository_id"`
+	RepositoryBytes *int64  `json:"repository_bytes"`
+	Error           *Error  `json:"error"`
+}
+
 type KeyRemoved struct {
 	Request string            `json:"request"`
 	KeyIDs  map[string]string `json:"key_ids"`
@@ -485,6 +506,8 @@ type Request struct {
 	TestDestination *TestDestinationRequest `json:"test_destination,omitempty"`
 	RecoveryKey     *RecoveryKeyRequest     `json:"recovery_key,omitempty"`
 	RemoveKey       *RemoveKeyRequest       `json:"remove_key,omitempty"`
+	// Pin is the body of both pin and unpin.
+	Pin *PointRequest `json:"pin,omitempty"`
 }
 
 type Target struct {
@@ -545,6 +568,12 @@ type RemoveKeyRequest struct {
 	KeyIDs map[string]string `json:"key_ids"`
 }
 
+// PointRequest names a recovery point ("run:<run_id>") to pin or unpin;
+// both kinds run as `maintain --request <id>`.
+type PointRequest struct {
+	Point string `json:"point"`
+}
+
 // Request kinds.
 const (
 	RequestRestore         = "restore"
@@ -552,7 +581,25 @@ const (
 	RequestTestDestination = "test-destination"
 	RequestRecoveryKey     = "recovery-key"
 	RequestRemoveKey       = "remove-key"
+	RequestPin             = "pin"
+	RequestUnpin           = "unpin"
 )
+
+// MaintainRequests are the kinds `maintain --request <id>` runs: every
+// request that deletes or replaces files in a repository, which only the
+// prune identity may do (contract "Identities").
+var MaintainRequests = map[string]bool{RequestPin: true, RequestUnpin: true, RequestRemoveKey: true}
+
+// RequestKind reads a request's kind without checking the rest.
+func RequestKind(raw []byte) (string, error) {
+	var r struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return "", fmt.Errorf("request: %w", err)
+	}
+	return r.Kind, nil
+}
 
 // ParseRequest decodes a request and checks environment and kind.
 func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
@@ -589,6 +636,12 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 		ok = r.RecoveryKey != nil
 	case RequestRemoveKey:
 		ok = r.RemoveKey != nil
+	case RequestPin, RequestUnpin:
+		p := r.Pin
+		ok = p != nil
+		if ok && (!strings.HasPrefix(p.Point, "run:") || len(p.Point) <= len("run:")) {
+			return &r, fmt.Errorf("request %s: point %q is not run:<run_id>", r.ID, p.Point)
+		}
 	}
 	if !ok {
 		return &r, fmt.Errorf("request %s has no %s body", r.ID, kind)

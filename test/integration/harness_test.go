@@ -380,6 +380,19 @@ func (e *env) dbSecret(id string, c map[string]any) {
 	os.WriteFile(filepath.Join(e.secrets, "db", id), b, 0o600)
 }
 
+// dbCreds reads a database secret back, to restore it after a test broke it.
+func (e *env) dbCreds(id string) map[string]any {
+	var c map[string]any
+	b, _ := os.ReadFile(filepath.Join(e.secrets, "db", id))
+	json.Unmarshal(b, &c)
+	return c
+}
+
+// pruneToday makes today maintain's weekly day, so it prunes.
+func (e *env) pruneToday() {
+	e.vars["BB_DEV_PRUNE_WEEKDAY"] = fmt.Sprint(int(time.Now().In(mustLoc(e.plan.Timezone)).Weekday()))
+}
+
 type result struct {
 	code   int
 	stdout string

@@ -27,6 +27,26 @@ $C network create $NET >/dev/null
 
 $C run -d --name bbit-minio --network $NET -e MINIO_ROOT_USER=bbit-root -e MINIO_ROOT_PASSWORD=bbit-root-secret-123 \
   "$MINIO_IMAGE" server /data --address :9000 >/dev/null
+
+# The runner identity of contract "Identities": in a repository write
+# everywhere, delete only under locks/ and .brewless-test/; in the state
+# bucket read everything, write only status.json, runs/, kit/ and handover/,
+# delete only requests/, runs/ and handover/. At Scaleway these are bucket
+# policies; MinIO applies bucket policies to anonymous requests only, so here
+# the same statements are the user's policy.
+RUNNER_POLICY='{"Version":"2012-10-17","Statement":[
+{"Effect":"Allow","Action":["s3:ListBucket","s3:ListBucketVersions","s3:GetBucketLocation","s3:GetBucketVersioning","s3:GetBucketObjectLockConfiguration","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::*"]},
+{"Effect":"Allow","Action":["s3:GetObject","s3:GetObjectVersion"],"Resource":["arn:aws:s3:::*/*"]},
+{"Effect":"Allow","Action":["s3:PutObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":["arn:aws:s3:::dest-*/*","arn:aws:s3:::state-*/*/status.json","arn:aws:s3:::state-*/*/runs/*","arn:aws:s3:::state-*/*/kit/*","arn:aws:s3:::state-*/*/handover/*"]},
+{"Effect":"Allow","Action":["s3:DeleteObject"],"Resource":["arn:aws:s3:::dest-*/repo/locks/*","arn:aws:s3:::dest-*/repo/.brewless-test/*","arn:aws:s3:::state-*/*/requests/*","arn:aws:s3:::state-*/*/runs/*","arn:aws:s3:::state-*/*/handover/*"]}]}'
+for i in $(seq 1 30); do
+  $C exec bbit-minio mc alias set it http://127.0.0.1:9000 bbit-root bbit-root-secret-123 >/dev/null 2>&1 && break
+  sleep 1
+done
+$C exec bbit-minio sh -c "printf '%s' '$RUNNER_POLICY' > /tmp/runner.json &&
+  mc admin user add it bbit-runner bbit-runner-secret-123 >/dev/null &&
+  mc admin policy create it bbit-runner /tmp/runner.json >/dev/null &&
+  mc admin policy attach it bbit-runner --user bbit-runner >/dev/null"
 for v in $PG_IMAGES; do
   $C run -d --name "bbit-pg$v" --network $NET -e POSTGRES_PASSWORD=bbit-pg-pass -e POSTGRES_DB=app \
     "docker.io/pgvector/pgvector:pg$v" -c shared_buffers=64MB -c max_wal_size=2GB >/dev/null
@@ -38,9 +58,12 @@ $C build --target it -t brewless-backup-it:local . >/dev/null
 
 PGS=""
 for v in $PG_IMAGES; do PGS="$PGS bbit-pg$v:$v"; done
-$C run --rm --network $NET \
+# --init reaps orphans, as a real job's end does: a killed run's restic must
+# not linger as a zombie whose PID keeps its lock looking alive (TestInterruptedRun).
+$C run --rm --init --network $NET \
   --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
   -e BB_IT_S3=http://bbit-minio:9000 -e BB_IT_S3_ACCESS=bbit-root -e BB_IT_S3_SECRET=bbit-root-secret-123 \
+  -e BB_IT_S3_RUNNER_ACCESS=bbit-runner -e BB_IT_S3_RUNNER_SECRET=bbit-runner-secret-123 \
   -e BB_IT_PG="$PGS" -e BB_IT_PG_PASSWORD=bbit-pg-pass \
   -e BB_IT_MARIADB=bbit-mariadb -e BB_IT_MARIADB_PASSWORD=bbit-maria-pass \
   -e BB_IT_MEASURE="${BB_IT_MEASURE:-}" -e BB_IT_OBJECTS="${BB_IT_OBJECTS:-}" -e BB_IT_DB_MB="${BB_IT_DB_MB:-}" \

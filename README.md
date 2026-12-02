@@ -12,13 +12,14 @@ Backups of an application's databases, buckets and configuration into buckets **
 
 | Command | What happens |
 | --- | --- |
-| `backup` | Reads `plan.json` from the state bucket. Backs up every database, then every bucket, then the configuration, into the primary repository. Checks the new snapshots. Applies `forget` only when everything succeeded. Fills the secondaries with `restic copy`, writes the Recovery Kit to every destination, and reports. On the first run it makes the runner key and stores it in Secret Manager. |
-| `maintain` | Weekly: `prune` per destination, then `check` (all data on the plan's monthly day, a subset otherwise). Never in the same run as a backup. |
-| `run restore\|dump\|test-destination\|recovery-key\|remove-key --request ID` | One-off work the control plane asks for through a request file in the state bucket. Restores and downloads run in their own job, `…-restore`, as the restore identity; only an overwrite runs as the runner, because it first writes a snapshot of the target. |
-
-A PostgreSQL restore runs in one transaction (`psql --single-transaction`), with the dump's session `SET`s rewritten to `SET LOCAL`, so nothing leaks into Serverless SQL's pooled sessions. A restore into a new database signs in as the application's own user (`credentials: environment`: `DB_USERNAME` and `DB_PASSWORD` from the newest revision of the environment's secret), so the restored tables belong to it. A variables restore never reports values: it compares the snapshot's `config/env.dotenv` with the newest revision of the environment's secret and reports the key names that were added, removed or changed. With `apply`, the chosen names take the snapshot's values (or are removed when the snapshot lacks them) in a new revision of that secret, and every other name keeps today's value. If the secret has moved past the compared revision, the runner refuses with `stale` and writes nothing.
+| `backup` | Reads `plan.json` from the state bucket. Backs up every database, then every bucket, then the configuration, into the primary repository. Checks the new snapshots. Fills the secondaries with `restic copy`, writes the Recovery Kit to every destination, and reports. Never forgets or deletes anything. On the first run it makes the runner key and stores it in Secret Manager. |
+| `maintain` | Daily, as the prune identity. Per destination and per item: `forget`, but only where the item's newest backup run succeeded there and passed `check` (read from `runs/` in the state bucket). On its weekly day (Sunday in the plan's timezone) `prune`, then `check` of a subset; on the plan's monthly day `check` of all data. Never in the same run as a backup. |
+| `maintain --request ID` | Pins or unpins a recovery point (`pin`, `unpin`: a tag change replaces snapshot files; reported as `point.tagged`) and removes keys (`remove-key`, reported as `key.removed`). These delete in a repository, so they run as the prune identity too. |
+| `run restore\|dump\|test-destination\|recovery-key --request ID` | One-off work the control plane asks for through a request file in the state bucket. Restores and downloads run in their own job, `…-restore`, as the restore identity; only an overwrite runs as the runner, because it first writes a snapshot of the target. |
 | `run selftest`, `selftest --offline` | Checks the tools, FUSE and the destinations. |
 | `recover` | The offline recovery tool: `recover --kit recovery.json snapshots\|database\|bucket\|config\|check`. |
+
+A PostgreSQL restore runs in one transaction (`psql --single-transaction`), with the dump's session `SET`s rewritten to `SET LOCAL`, so nothing leaks into Serverless SQL's pooled sessions. A restore into a new database signs in as the application's own user (`credentials: environment`: `DB_USERNAME` and `DB_PASSWORD` from the newest revision of the environment's secret), so the restored tables belong to it. A variables restore never reports values: it compares the snapshot's `config/env.dotenv` with the newest revision of the environment's secret and reports the key names that were added, removed or changed. With `apply`, the chosen names take the snapshot's values (or are removed when the snapshot lacks them) in a new revision of that secret, and every other name keeps today's value. If the secret has moved past the compared revision, the runner refuses with `stale` and writes nothing.
 
 Exit codes: 0 success, 2 partial, 3 failed, 4 refused (overlap guard, wrong environment, a version too new, an expired request), 5 configuration error.
 
@@ -41,11 +42,19 @@ The mount needs FUSE: `/dev/fuse` and `CAP_SYS_ADMIN` (the image runs as an unpr
 
 ### Safety rules
 
-1. `forget` runs only in a backup in which every item succeeded and the new snapshots passed `check`, and only on the destination where that held.
+1. `forget` runs only in `maintain`, and per item only on a destination whose newest `backup` run for that item succeeded and passed `check`. A backup never forgets.
 2. `--keep-last` is never below 3, and pinned snapshots (`pinned` tag) are always kept. `forget` runs per item and part with `--group-by ''`.
-3. `prune` runs only in `maintain`.
+3. `prune` runs only in `maintain`, on its weekly day, and not on a destination where `forget` failed in that run.
 4. On buckets with Object Lock, deletions become delete markers. The runner never asks for a governance bypass.
 5. A secondary is only filled from a primary that passed `check`.
+
+### Who may delete
+
+Three identities touch a repository (contract "Identities"). The **runner** (`backup`, `run`) may write, but may delete only under the repository's `locks/`, where restic keeps its lock files, and `.brewless-test/`, where the capability test puts its probe object; the repository bucket's policy says so. The **prune** identity (`maintain`, its own job) holds the only other delete right: `forget`, `prune`, pin and unpin, `remove-key`. The **restore** identity only reads the repository. A stolen runner key can therefore add data, but not remove snapshots or packs, even on a bucket without Object Lock.
+
+The runner keeps to that: `backup`, `run` and the copy to a secondary delete nothing else. A recovery key that was made but not handed over stays until a `remove-key` request removes it; its password was never shown and opens nothing. In the state bucket the runner writes only `status.json`, `runs/`, `kit/` and `handover/`, and cannot rewrite `plan.json`, whose retention steers what `maintain` forgets. `TestRunnerDeletesOnlyLocks` runs all of this against MinIO with a runner key that has exactly those rights.
+
+The exception is a **Bunny Storage** secondary. A storage zone has a single password, so the runner and `maintain` use the same one, and the runner can delete there. That is why a Bunny secondary is never called immutable.
 
 ### Secrets
 

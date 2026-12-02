@@ -436,7 +436,7 @@ func TestEndToEnd(t *testing.T) {
 		removeIDs[k] = v
 	}
 	reqID = e.request("remove-key", map[string]any{"remove_key": map[string]any{"key_ids": removeIDs}})
-	if r = e.run("run", "remove-key", "--request", reqID); r.code != 0 {
+	if r = e.run("maintain", "--request", reqID); r.code != 0 {
 		t.Fatalf("remove-key exit %d:\n%s", r.code, r.stdout)
 	}
 	if _, err := recover("snapshots"); err == nil {
@@ -452,7 +452,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 	reqID = e.request("remove-key", map[string]any{"remove_key": map[string]any{"key_ids": map[string]string{primary.ID: current}}})
-	if r = e.run("run", "remove-key", "--request", reqID); r.code == 0 {
+	if r = e.run("maintain", "--request", reqID); r.code == 0 {
 		t.Fatal("the runner removed its own key")
 	}
 	if _, err := e.restic(primary, e.password, "snapshots"); err != nil {

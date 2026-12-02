@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,9 @@ type Env struct {
 	S3Insecure bool
 	// BB_DEV_WEBHOOK_DELAYS ("1s,2s") replaces the contract's retry delays.
 	WebhookDelays []time.Duration
+	// PruneWeekday is maintain's weekly day (PruneWeekday, Sunday);
+	// BB_DEV_PRUNE_WEEKDAY (0 Sunday … 6 Saturday) replaces it in tests.
+	PruneWeekday time.Weekday
 
 	getenv func(string) string
 }
@@ -89,6 +93,7 @@ func LoadEnv(getenv func(string) string) (*Env, error) {
 		SecretsDir:    "/secrets",
 		WorkDir:       "/var/lib/brewless-backup",
 		S3Endpoint:    getenv("BB_DEV_S3_ENDPOINT"),
+		PruneWeekday:  PruneWeekday,
 		APIBase:       getenv("BB_DEV_SCW_API"),
 		getenv:        getenv,
 	}
@@ -106,6 +111,13 @@ func LoadEnv(getenv func(string) string) (*Env, error) {
 	}
 	if v := getenv("BB_DEV_PG_FORMAT"); v != "" {
 		DumpFormat = v // measurements of the dump format (ADR 0020, T6)
+	}
+	if v := getenv("BB_DEV_PRUNE_WEEKDAY"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 6 {
+			return e, &ConfigError{"BB_DEV_PRUNE_WEEKDAY is not 0–6"}
+		}
+		e.PruneWeekday = time.Weekday(n)
 	}
 	if v := getenv("BB_DEV_WEBHOOK_DELAYS"); v != "" {
 		e.WebhookDelays = []time.Duration{}

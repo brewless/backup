@@ -461,6 +461,24 @@ func (r *Repo) Prune(ctx context.Context) error {
 	return err
 }
 
+// ChangeTags adds and removes plain tags on the snapshots that carry all
+// of sel. restic writes a new snapshot file for each and deletes the old
+// one, so this is a delete: maintain only (pin and unpin).
+func (r *Repo) ChangeTags(ctx context.Context, sel, add, remove []string) error {
+	if len(sel) == 0 {
+		return errors.New("a tag change needs a tag selection")
+	}
+	args := []string{"tag", "--retry-lock", "10m", "--tag", strings.Join(sel, ",")}
+	for _, t := range add {
+		args = append(args, "--add", t)
+	}
+	for _, t := range remove {
+		args = append(args, "--remove", t)
+	}
+	_, err := r.Run(ctx, Call{Args: args})
+	return err
+}
+
 // Unlock removes stale locks (older than 30 minutes or of a dead process).
 func (r *Repo) Unlock(ctx context.Context) error {
 	_, err := r.Run(ctx, Call{Args: []string{"unlock"}})

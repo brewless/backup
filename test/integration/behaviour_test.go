@@ -144,6 +144,10 @@ func TestObjectLock(t *testing.T) {
 					t.Fatalf("backup %d exit %d\n%s", i, r.code, r.stdout)
 				}
 			}
+			e.pruneToday()
+			if r := e.run("maintain"); r.code != 0 {
+				t.Fatalf("maintain (forget + prune + check) exit %d\n%s", r.code, r.stdout)
+			}
 			fins := e.hook.find("run.finished")
 			last := fins[len(fins)-1]["data"].(map[string]any)["destinations"].([]any)[0].(map[string]any)
 			if last["forgotten"].(float64) < 2 {
@@ -151,9 +155,6 @@ func TestObjectLock(t *testing.T) {
 			}
 			if n := len(e.snapshots(p, "part:data")); n != 3 {
 				t.Errorf("%d data snapshots left, want --keep-last 3", n)
-			}
-			if r := e.run("maintain"); r.code != 0 {
-				t.Fatalf("maintain (prune + check) exit %d\n%s", r.code, r.stdout)
 			}
 			c := admin(t)
 			ctx := context.Background()
@@ -434,8 +435,9 @@ func TestWebhookDown(t *testing.T) {
 	}
 }
 
-// T24: 40 days of snapshots leave exactly the GFS set; a failing run never
-// forgets; pinned snapshots survive.
+// T24: 40 days of snapshots leave exactly the GFS set; maintain forgets
+// an item only when its newest backup run succeeded and passed check
+// (rule 1); a backup never forgets; pinned snapshots survive.
 func TestRetention(t *testing.T) {
 	servers := pgServers(t)
 	e, it, _ := dbEnv(t, servers[0].host, 20)
@@ -468,22 +470,32 @@ func TestRetention(t *testing.T) {
 			}
 		}
 	}
-	// A run with a failing item never forgets.
-	bad := contract.Item{ID: ulid(), Kind: "database", Name: "bad", Region: "fr-par", ExternalID: "x", Engine: "postgresql", Method: "dump", Database: "x", Credentials: "secret"}
-	e.plan.Items = append(e.plan.Items, bad)
-	e.writePlan()
-	before := len(e.snapshots(p, "item:"+it.ID, "part:data"))
-	if r := e.run("backup"); r.code != 2 {
+	count := func() int { return len(e.snapshots(p, "item:"+it.ID, "part:data")) }
+	// A backup in which the item fails: the backup forgets nothing, and
+	// neither does maintain, because the item's newest run failed.
+	good := e.dbCreds(it.ID)
+	e.dbSecret(it.ID, map[string]any{"user": "postgres", "password": "x", "host": "no-such-host.invalid", "port": 5432, "sslmode": "disable"})
+	before := count()
+	if r := e.run("backup"); r.code != 2 { // the configuration still succeeds
 		t.Fatalf("exit %d\n%s", r.code, r.stdout)
 	}
-	if after := len(e.snapshots(p, "item:"+it.ID, "part:data")); after != before+1 {
-		t.Fatalf("a failing run forgot: %d → %d", before, after)
+	if r := e.run("maintain"); r.code != 0 {
+		t.Fatalf("maintain exit %d\n%s", r.code, r.stdout)
 	}
-	// A good run applies the policy per item and part.
-	e.plan.Items = e.plan.Items[:1]
-	e.writePlan()
+	if after := count(); after != before {
+		t.Fatalf("forgotten after a failed run of the item: %d → %d", before, after)
+	}
+	// A good backup forgets nothing by itself; maintain then applies the
+	// policy per item and part.
+	e.dbSecret(it.ID, good)
 	if r := e.run("backup"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stdout)
+	}
+	if after := count(); after != before+1 {
+		t.Fatalf("a backup forgot: %d → %d", before, after)
+	}
+	if r := e.run("maintain"); r.code != 0 {
+		t.Fatalf("maintain exit %d\n%s", r.code, r.stdout)
 	}
 	data := e.snapshots(p, "item:"+it.ID, "part:data")
 	meta := e.snapshots(p, "item:"+it.ID, "part:meta")
