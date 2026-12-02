@@ -355,6 +355,8 @@ const (
 	// Application-consistent mode (BL-403): asked once, never resent.
 	EventMaintenanceDown = "maintenance.down"
 	EventMaintenanceUp   = "maintenance.up"
+	// EventRepositoryRotated ends a full rotation (BL-403).
+	EventRepositoryRotated = "repository.rotated"
 )
 
 // Statuses.
@@ -558,6 +560,8 @@ type Request struct {
 	RemoveKey       *RemoveKeyRequest       `json:"remove_key,omitempty"`
 	// Pin is the body of both pin and unpin.
 	Pin *PointRequest `json:"pin,omitempty"`
+	// Rotate is the body of a full rotation (BL-403).
+	Rotate *RotateRequest `json:"rotate,omitempty"`
 }
 
 type Target struct {
@@ -637,6 +641,8 @@ const (
 	RequestRemoveKey       = "remove-key"
 	RequestPin             = "pin"
 	RequestUnpin           = "unpin"
+	// RequestRotate copies every destination into a new repository with a new master key (BL-403).
+	RequestRotate = "rotate"
 )
 
 // MaintainRequests are the kinds `maintain --request <id>` runs: every
@@ -690,6 +696,15 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 		ok = r.RecoveryKey != nil
 	case RequestRemoveKey:
 		ok = r.RemoveKey != nil
+	case RequestRotate:
+		ok = r.Rotate != nil && len(r.Rotate.Destinations) > 0
+		if ok {
+			for _, d := range r.Rotate.Destinations {
+				if !ids.IsULID(d.ID) || !validPrefix(d.Prefix) {
+					return &r, fmt.Errorf("request %s: destination %q with prefix %q", r.ID, d.ID, d.Prefix)
+				}
+			}
+		}
 	case RequestPin, RequestUnpin:
 		p := r.Pin
 		ok = p != nil
@@ -837,4 +852,52 @@ type Maintenance struct {
 	DownAt  *time.Time `json:"down_at"`
 	UpAt    *time.Time `json:"up_at"`
 	Seconds int        `json:"seconds"`
+}
+
+// ---- full rotation (BL-403) ----
+
+// RotateRequest names the new prefix of every destination.
+type RotateRequest struct {
+	Destinations []RotateDestination `json:"destinations"`
+}
+
+type RotateDestination struct {
+	ID     string `json:"id"`
+	Prefix string `json:"prefix"`
+}
+
+// RepositoryRotated is the data of repository.rotated.
+type RepositoryRotated struct {
+	Request      string               `json:"request"`
+	Status       string               `json:"status"`
+	Revision     *int                 `json:"revision"`
+	Destinations []RotatedDestination `json:"destinations"`
+	// KeyIDs are the key files the new password got in the old repositories.
+	KeyIDs map[string]string `json:"key_ids"`
+	Error  *Error            `json:"error"`
+}
+
+type RotatedDestination struct {
+	ID              string  `json:"id"`
+	OldPrefix       string  `json:"old_prefix"`
+	NewPrefix       string  `json:"new_prefix"`
+	Status          string  `json:"status"`
+	RepositoryID    *string `json:"repository_id"`
+	RepositoryBytes *int64  `json:"repository_bytes"`
+	Snapshots       int     `json:"snapshots"`
+	Error           *Error  `json:"error"`
+}
+
+// validPrefix keeps a new prefix inside its bucket: letters, digits, dots,
+// dashes and underscores, never "." or "..".
+func validPrefix(p string) bool {
+	if p == "" || len(p) > 100 || p == "." || p == ".." {
+		return false
+	}
+	for _, c := range p {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }

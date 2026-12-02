@@ -85,6 +85,11 @@ func (r *Runner) RunRequest(ctx context.Context, kind, requestID string) int {
 		status, runErr = okStatus(rep.OK), rep.Error
 	case contract.RequestRecoveryKey:
 		status, runErr = r.recoveryKey(ctx, req)
+	case contract.RequestRotate:
+		// A full rotation (rotate.go, BL-403).
+		rep := r.rotate(ctx, req)
+		extra = append(extra, r.report(contract.EventRepositoryRotated, rep))
+		status, runErr = rep.Status, rep.Error
 	case contract.RequestPin, contract.RequestUnpin:
 		var rep contract.PointTagged
 		status, runErr, rep = r.pin(ctx, req, kind == contract.RequestPin)

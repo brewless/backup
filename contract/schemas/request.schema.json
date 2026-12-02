@@ -29,8 +29,10 @@
         "test-destination",
         "recovery-key",
         "remove-key",
+        "rotate-key",
         "pin",
-        "unpin"
+        "unpin",
+        "rotate"
       ]
     },
     "written_at": {
@@ -256,6 +258,12 @@
         }
       }
     },
+    "rotate_key": {
+      "type": "object",
+      "description": "No fields yet: the runner rotates the runner key it was started with, on every destination of the plan.",
+      "additionalProperties": false,
+      "properties": {}
+    },
     "pin": {
       "type": "object",
       "required": [
@@ -266,6 +274,37 @@
         "point": {
           "type": "string",
           "pattern": "^run:.+"
+        }
+      }
+    },
+    "rotate": {
+      "description": "Full rotation (BL-403): every destination is copied into a new repository, with a new master key, under the prefix named here.",
+      "type": "object",
+      "required": [
+        "destinations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "destinations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "prefix"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/definitions/ulid"
+              },
+              "prefix": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,100}$"
+              }
+            }
+          }
         }
       }
     }
@@ -426,6 +465,20 @@
       "if": {
         "properties": {
           "kind": {
+            "const": "rotate-key"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rotate_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
             "const": "pin"
           }
         }
@@ -447,6 +500,20 @@
       "then": {
         "required": [
           "pin"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "rotate"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rotate"
         ]
       }
     }
