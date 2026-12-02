@@ -25,9 +25,11 @@
         "restore.finished",
         "key.handover",
         "key.removed",
+        "key.rotated",
         "point.tagged",
         "maintenance.down",
-        "maintenance.up"
+        "maintenance.up",
+        "repository.rotated"
       ]
     },
     "environment": {
@@ -169,6 +171,45 @@
         "consistent": {
           "type": "boolean",
           "description": "Taken while the application was in maintenance mode (BL-403); absent otherwise."
+        },
+        "change_feed": {
+          "description": "How a bucket of the plan's change_feed was taken (BL-403); absent otherwise.",
+          "type": "object",
+          "required": [
+            "mode",
+            "carried",
+            "shards_carried",
+            "changes"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "full",
+                "feed"
+              ]
+            },
+            "reason": {
+              "enum": [
+                "reconcile",
+                "first",
+                "log_window",
+                "log_unreadable",
+                "unknown_key",
+                "off"
+              ]
+            },
+            "carried": {
+              "type": "boolean"
+            },
+            "shards_carried": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "changes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },
@@ -405,7 +446,8 @@
                   "overlap",
                   "wrong_environment",
                   "version_too_new",
-                  "expired_request"
+                  "expired_request",
+                  "invalid_request"
                 ]
               },
               "request": {
@@ -643,6 +685,58 @@
       "if": {
         "properties": {
           "event": {
+            "const": "key.rotated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "key_ids",
+              "replaced_key_ids",
+              "revision",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "key_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              },
+              "replaced_key_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
             "const": "point.tagged"
           }
         }
@@ -767,6 +861,111 @@
                   "max_seconds",
                   "failed"
                 ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "repository.rotated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "status",
+              "revision",
+              "destinations",
+              "key_ids",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "failed"
+                ]
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "destinations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "old_prefix",
+                    "new_prefix",
+                    "status",
+                    "repository_id",
+                    "repository_bytes",
+                    "snapshots",
+                    "error"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/definitions/ulid"
+                    },
+                    "old_prefix": {
+                      "type": "string"
+                    },
+                    "new_prefix": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "successful",
+                        "failed",
+                        "skipped"
+                      ]
+                    },
+                    "repository_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "repository_bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "snapshots": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "error": {
+                      "$ref": "#/definitions/error"
+                    }
+                  }
+                }
+              },
+              "key_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              },
+              "error": {
+                "$ref": "#/definitions/error"
               }
             }
           }
