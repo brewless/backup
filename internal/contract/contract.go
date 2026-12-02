@@ -67,6 +67,31 @@ type Plan struct {
 	// BuildContext is v2 (BL-401): where the source archive of the live
 	// release waits. Nil: no build context is taken.
 	BuildContext *BuildContext `json:"build_context,omitempty"`
+	// RunnerKeyMirror is v2 (BL-401): a second copy of the runner key in
+	// Secret Manager of another region (the primary repository's), so a
+	// rebuild can open the repository when the environment's region is gone.
+	RunnerKeyMirror *KeyMirror `json:"runner_key_mirror,omitempty"`
+}
+
+// KeyMirror names the region of the runner key's second copy. The secret
+// has the runner key's own name and path there.
+type KeyMirror struct {
+	Region string `json:"region"`
+}
+
+// ForeignRepository is a repository of another environment that a request
+// reads (BL-401: the rebuild of an environment in another region reads the
+// old environment's repository): the destination as that environment's
+// plan names it, and where its runner key can be read.
+type ForeignRepository struct {
+	Destination Destination `json:"destination"`
+	Key         SecretRef   `json:"key"`
+}
+
+// SecretRef is a secret in Secret Manager, by region and id.
+type SecretRef struct {
+	Region string `json:"region"`
+	Secret string `json:"secret"`
 }
 
 // BuildContext names the source archive of the live release in the source
@@ -556,6 +581,8 @@ type RestoreRequest struct {
 	// ran against.
 	Names    []string `json:"names,omitempty"`
 	Revision int      `json:"revision,omitempty"`
+	// Repository, when set, is read instead of the plan's destination (BL-401).
+	Repository *ForeignRepository `json:"repository,omitempty"`
 }
 
 type DumpRequest struct {
@@ -569,6 +596,8 @@ type DumpRequest struct {
 		Region    string    `json:"region,omitempty"`
 		ExpiresAt time.Time `json:"expires_at"`
 	} `json:"upload"`
+	// Repository, when set, is read instead of the plan's destination (BL-401).
+	Repository *ForeignRepository `json:"repository,omitempty"`
 }
 
 type TestDestinationRequest struct {

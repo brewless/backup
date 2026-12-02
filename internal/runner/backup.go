@@ -104,6 +104,7 @@ func (r *Runner) Backup(ctx context.Context) int {
 	if err := r.ensureRunnerKey(ctx); err != nil {
 		return failRun(contract.ErrSecretMissing, err)
 	}
+	r.mirrorRunnerKey(ctx)
 	repo, err := r.ensureRepo(ctx, primary, nil)
 	if err != nil {
 		code := classifyDest(err, contract.ErrDestinationUnreachable)

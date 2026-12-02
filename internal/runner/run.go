@@ -166,13 +166,15 @@ func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.Re
 		r.log().Error("restore failed", "error", out.Error.Message)
 		return out
 	}
-	d, ok := r.Plan.Destination(rq.Destination)
-	if !ok {
-		return fail(contract.ErrPlan, fmt.Errorf("destination %s is not in the plan", rq.Destination))
-	}
-	repo, err := r.Repo(d, r.Env.RepositoryPassword)
+	_, repo, err := r.repoFor(ctx, rq.Destination, rq.Repository)
 	if err != nil {
-		return fail(contract.ErrConfig, err)
+		code := contract.ErrPlan
+		if errors.Is(err, errForeignKey) {
+			code = contract.ErrSecretMissing
+		} else if repo == nil && rq.Repository == nil && r.hasDestination(rq.Destination) {
+			code = contract.ErrConfig
+		}
+		return fail(code, err)
 	}
 	snaps, err := r.pointSnapshots(ctx, repo, rq.Point, rq.Item)
 	if err != nil {
@@ -743,13 +745,15 @@ func (r *Runner) dump(ctx context.Context, req *contract.Request) contract.Resto
 		r.log().Error("dump failed", "error", out.Error.Message)
 		return out
 	}
-	d, ok := r.Plan.Destination(dq.Destination)
-	if !ok {
-		return fail(contract.ErrPlan, fmt.Errorf("destination %s is not in the plan", dq.Destination))
-	}
-	repo, err := r.Repo(d, r.Env.RepositoryPassword)
+	_, repo, err := r.repoFor(ctx, dq.Destination, dq.Repository)
 	if err != nil {
-		return fail(contract.ErrConfig, err)
+		code := contract.ErrPlan
+		if errors.Is(err, errForeignKey) {
+			code = contract.ErrSecretMissing
+		} else if repo == nil && dq.Repository == nil && r.hasDestination(dq.Destination) {
+			code = contract.ErrConfig
+		}
+		return fail(code, err)
 	}
 	snaps, err := r.pointSnapshots(ctx, repo, dq.Point, dq.Item)
 	if err != nil {
