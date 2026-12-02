@@ -173,11 +173,23 @@ type fakeAPI struct {
 	files    map[string][]byte // download path → content
 	// databases are Serverless SQL Databases by id: their endpoint, as the API names it.
 	databases map[string]string
+	// instanceDatabases are the logical databases of a Managed Database instance by id (BL-398).
+	instanceDatabases map[string][]string
 }
 
 func newAPI(t *testing.T) *fakeAPI {
-	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, databases: map[string]string{}, exportOK: true}
+	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, databases: map[string]string{}, instanceDatabases: map[string][]string{}, exportOK: true}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /rdb/v1/regions/{region}/instances/{id}/databases", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		names := a.instanceDatabases[r.PathValue("id")]
+		a.mu.Unlock()
+		rows := []map[string]any{}
+		for _, n := range names {
+			rows = append(rows, map[string]any{"name": n})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"databases": rows, "total_count": len(rows)})
+	})
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()

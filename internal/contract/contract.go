@@ -150,6 +150,24 @@ type Item struct {
 	Credentials string   `json:"credentials,omitempty"`
 	Exclude     []string `json:"exclude,omitempty"`
 	Shard       string   `json:"shard,omitempty"`
+	// Databases "all" (kind database only, BL-398): every logical database
+	// on the instance, each exported on its own, but the system databases
+	// and ExcludeDatabases. The runner marks one database of such an item
+	// with OneOf, which is never in a plan.
+	Databases        string   `json:"databases,omitempty"`
+	ExcludeDatabases []string `json:"exclude_databases,omitempty"`
+	OneOf            string   `json:"-"`
+}
+
+// DatabasesAll is the value of Databases for every database of an instance.
+const DatabasesAll = "all"
+
+// SystemDatabases are never backed up of an instance with databases "all".
+var SystemDatabases = []string{"rdb", "_rdb", "postgres", "template0", "template1"}
+
+// AllDatabases reports whether the item backs up every database of its instance.
+func (i Item) AllDatabases() bool {
+	return i.Kind == KindDatabase && i.Databases == DatabasesAll
 }
 
 // IsDatabase reports whether the item is a database of either kind.
@@ -430,6 +448,20 @@ type ItemResult struct {
 	StartedAt   time.Time         `json:"started_at"`
 	FinishedAt  time.Time         `json:"finished_at"`
 	Error       *Error            `json:"error"`
+	// Databases is set for an item with databases "all": one entry per
+	// logical database (BL-398).
+	Databases []DatabaseResult `json:"databases,omitempty"`
+}
+
+// DatabaseResult is one logical database of an item with databases "all".
+type DatabaseResult struct {
+	Name        string            `json:"name"`
+	Status      string            `json:"status"`
+	SnapshotIDs map[string]string `json:"snapshot_ids"`
+	BytesRead   int64             `json:"bytes_read"`
+	BytesAdded  int64             `json:"bytes_added"`
+	Fallback    *string           `json:"fallback"`
+	Error       *Error            `json:"error"`
 }
 
 type DestResult struct {
@@ -585,6 +617,8 @@ type RestoreRequest struct {
 	Revision int      `json:"revision,omitempty"`
 	// Repository, when set, is read instead of the plan's destination (BL-401).
 	Repository *ForeignRepository `json:"repository,omitempty"`
+	// Database is the logical database of an item with databases "all" (BL-398).
+	Database string `json:"database,omitempty"`
 }
 
 type DumpRequest struct {
@@ -600,6 +634,8 @@ type DumpRequest struct {
 	} `json:"upload"`
 	// Repository, when set, is read instead of the plan's destination (BL-401).
 	Repository *ForeignRepository `json:"repository,omitempty"`
+	// Database is the logical database of an item with databases "all" (BL-398).
+	Database string `json:"database,omitempty"`
 }
 
 type TestDestinationRequest struct {

@@ -221,6 +221,10 @@ func (r *Runner) forget(ctx context.Context, repo *restic.Repo, pol contract.Ret
 		if part, ok := s.Tag("part"); ok {
 			sel = append(sel, "part:"+part)
 		}
+		// One database of an item with databases "all" keeps its own history (BL-398).
+		if name, ok := s.Tag("db"); ok {
+			sel = append(sel, "db:"+name)
+		}
 		groups[strings.Join(sel, ",")] = sel
 	}
 	policy := restic.Policy{Last: pol.Last, Hourly: pol.Hourly, Daily: pol.Daily, Weekly: pol.Weekly, Monthly: pol.Monthly, Yearly: pol.Yearly}

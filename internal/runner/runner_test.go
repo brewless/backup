@@ -17,6 +17,7 @@ import (
 	"github.com/brewless/backup/internal/contract/schematest"
 	"github.com/brewless/backup/internal/exitcode"
 	"github.com/brewless/backup/internal/logx"
+	"github.com/brewless/backup/internal/restic"
 	"github.com/brewless/backup/internal/s3/s3test"
 	"github.com/brewless/backup/internal/scrub"
 	"github.com/brewless/backup/internal/webhook"
@@ -356,5 +357,35 @@ func TestMergeDotenv(t *testing.T) {
 	}
 	if got := string(MergeDotenv(cur, snap, []string{})); got != string(cur) {
 		t.Fatalf("no names must keep today's dotenv, got:\n%s", got)
+	}
+}
+
+// databases "all" (BL-398): every database but the system ones and those left out, sorted, once.
+func TestBackupDatabaseNames(t *testing.T) {
+	got := BackupDatabaseNames([]string{"tenant_b", "rdb", "postgres", "app", "tenant_a", "scratch", "", "app", "template1", "_rdb"}, []string{"scratch"})
+	if strings.Join(got, ",") != "app,tenant_a,tenant_b" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// A restore of an item with databases "all" names its database; any other item must not.
+func TestOfDatabase(t *testing.T) {
+	one := restic.Snapshot{ID: "1", Tags: []string{"item:x", "part:data", "db:app"}}
+	two := restic.Snapshot{ID: "2", Tags: []string{"item:x", "part:data", "db:tenant"}}
+	plain := restic.Snapshot{ID: "3", Tags: []string{"item:y", "part:data"}}
+	if got, err := ofDatabase([]restic.Snapshot{one, two}, "tenant"); err != nil || len(got) != 1 || got[0].ID != "2" {
+		t.Fatalf("named: %v %v", got, err)
+	}
+	if _, err := ofDatabase([]restic.Snapshot{one, two}, ""); err == nil {
+		t.Fatal("an item with every database restored without a name")
+	}
+	if _, err := ofDatabase([]restic.Snapshot{one, two}, "gone"); err == nil {
+		t.Fatal("a database the point does not hold was restored")
+	}
+	if got, err := ofDatabase([]restic.Snapshot{plain}, ""); err != nil || len(got) != 1 {
+		t.Fatalf("plain: %v %v", got, err)
+	}
+	if _, err := ofDatabase([]restic.Snapshot{plain}, "app"); err == nil {
+		t.Fatal("a database named for an item that holds one")
 	}
 }
