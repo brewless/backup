@@ -648,6 +648,8 @@ func (s Snapshot) Name() string {
 			return strings.SplitN(strings.TrimPrefix(lp, "buckets/"), "/", 2)[0]
 		case strings.HasPrefix(lp, "config"):
 			return "configuration"
+		case strings.HasPrefix(lp, "build/"):
+			return "build"
 		}
 	}
 	return ""

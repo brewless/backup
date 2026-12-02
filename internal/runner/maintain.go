@@ -175,12 +175,13 @@ func (r *Runner) cleanItems(ctx context.Context) (map[string]map[string]bool, er
 		}
 		for _, it := range fin.Items {
 			for _, d := range r.Plan.Destinations {
-				k := d.ID + "/" + it.ID
+				key := itemKey(it.ID, it.Kind)
+				k := d.ID + "/" + key
 				if seen[k] {
 					continue
 				}
 				seen[k] = true
-				out[d.ID][it.ID] = it.Status == contract.StatusSuccessful && it.SnapshotIDs[d.ID] != "" && checked[d.ID]
+				out[d.ID][key] = it.Status == contract.StatusSuccessful && it.SnapshotIDs[d.ID] != "" && checked[d.ID]
 			}
 		}
 	}
@@ -202,10 +203,18 @@ func (r *Runner) forget(ctx context.Context, repo *restic.Repo, pol contract.Ret
 			continue
 		}
 		item, ok := s.Tag("item")
-		if !ok || !allow(item) {
+		kind, _ := s.Tag("kind")
+		if !ok || !allow(itemKey(item, kind)) {
 			continue
 		}
 		sel := []string{"env:" + r.Env.Environment, "item:" + item}
+		// The configuration and the build context share the environment's
+		// ULID as item, and restic cannot leave a tag out of a selection:
+		// the kind keeps the configuration's group from taking in the
+		// build context's snapshots (BL-401). Every other item has one kind.
+		if kind != "" {
+			sel = append(sel, "kind:"+kind)
+		}
 		if sh, ok := s.Tag("shard"); ok {
 			sel = append(sel, bucket.ShardTag(sh))
 		}

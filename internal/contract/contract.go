@@ -64,6 +64,20 @@ type Plan struct {
 	Unsupported     []Skipped     `json:"unsupported"`
 	Destinations    []Destination `json:"destinations"`
 	Limits          Limits        `json:"limits"`
+	// BuildContext is v2 (BL-401): where the source archive of the live
+	// release waits. Nil: no build context is taken.
+	BuildContext *BuildContext `json:"build_context,omitempty"`
+}
+
+// BuildContext names the source archive of the live release in the source
+// bucket of the environment's project (contract, "Build context and
+// disaster recovery").
+type BuildContext struct {
+	Release string `json:"release"`
+	GitSHA  string `json:"git_sha"`
+	Region  string `json:"region"`
+	Bucket  string `json:"bucket"`
+	Key     string `json:"key"`
 }
 
 type Schedule struct {
@@ -88,6 +102,8 @@ const (
 	KindDatabase           = "database"
 	KindBucket             = "bucket"
 	KindConfig             = "config"
+	// KindBuild is the build context (BL-401): the source of the release.
+	KindBuild = "build"
 
 	// Restore target kinds (request.schema.json).
 	TargetBucket               = "bucket"
@@ -748,6 +764,16 @@ type RecoveryConfig struct {
 	SecretsIncluded bool    `json:"secrets_included"`
 	GitSHA          *string `json:"git_sha"`
 	Image           *string `json:"image"`
+	// BuildContext describes the build context of the newest point (BL-401).
+	BuildContext *RecoveryBuildContext `json:"build_context,omitempty"`
+}
+
+// RecoveryBuildContext is the source archive of a release, a snapshot of its own.
+type RecoveryBuildContext struct {
+	GitSHA string   `json:"git_sha"`
+	Path   string   `json:"path"`
+	Tags   []string `json:"tags"`
+	Bytes  *int64   `json:"bytes,omitempty"`
 }
 
 type NotIncluded struct {

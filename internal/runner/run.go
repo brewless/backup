@@ -138,6 +138,17 @@ func (r *Runner) pointSnapshots(ctx context.Context, repo *restic.Repo, point, i
 	return snaps, nil
 }
 
+// ofKind keeps the snapshots with tag kind:<kind>.
+func ofKind(snaps []restic.Snapshot, kind string) []restic.Snapshot {
+	var out []restic.Snapshot
+	for _, s := range snaps {
+		if k, _ := s.Tag("kind"); k == kind {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func find(snaps []restic.Snapshot, key, value string) *restic.Snapshot {
 	for i := range snaps {
 		if v, ok := snaps[i].Tag(key); ok && v == value {
@@ -167,7 +178,6 @@ func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.Re
 	if err != nil {
 		return fail(classifyDest(err, contract.ErrPlan), err)
 	}
-	kind, _ := snaps[0].Tag("kind")
 	r.SetItem("restore " + rq.Target.Name)
 	// The target kind says what happens; the snapshot has to fit it.
 	want := map[string]string{
@@ -176,6 +186,12 @@ func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.Re
 		contract.TargetManagedDatabase:      contract.KindDatabase,
 		contract.TargetEnvironmentVariables: contract.KindConfig,
 	}[rq.Target.Kind]
+	// The environment's ULID is the item of the configuration and of the
+	// build context alike (BL-401): keep the snapshots of the wanted kind.
+	if fit := ofKind(snaps, want); len(fit) > 0 {
+		snaps = fit
+	}
+	kind, _ := snaps[0].Tag("kind")
 	if rq.Target.Kind == contract.TargetConfiguration {
 		return fail(contract.ErrPlan, errors.New("a configuration restore is a dump of config/env-snapshot.json, applied by the control plane"))
 	}

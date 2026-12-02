@@ -106,6 +106,21 @@ restic restore latest --tag kind:config --exclude-xattr '*' --target ./config
 
 `config/env-snapshot.json` holds brewless.yml (`manifest`), the release (git SHA {{if .R.Configuration.GitSHA}}{{deref .R.Configuration.GitSHA}}{{else}}unknown{{end}}, image {{if .R.Configuration.Image}}{{deref .R.Configuration.Image}}{{else}}unknown{{end}}) and the DNS and CDN records.{{if .R.Configuration.SecretsIncluded}} `config/env.dotenv` holds the environment variables; treat it as a secret.{{end}} Deploy the application from that git SHA with these values.
 
+{{- if .R.Configuration.BuildContext}}
+
+## Build from the stored source
+
+Every recovery point also holds the source of its release (`build/<git sha>.tar`, tag `kind:build`), so you can build the application without the Git provider and without the registry of the region that is gone. The newest is git SHA {{.R.Configuration.BuildContext.GitSHA}}:
+
+```sh
+restic dump latest /{{.R.Configuration.BuildContext.Path}} --tag kind:build > source.tar
+mkdir source && tar -xf source.tar -C source
+docker build -t <your registry>/<application>:{{.R.Configuration.BuildContext.GitSHA}} source
+```
+
+For an older point, take its snapshot id from `restic snapshots --tag kind:build` instead of `latest`; the tag `git:<sha>` names its commit. Then deploy that image with the configuration and variables of step 5.
+{{- end}}
+
 ## 6. Older versions on a locked bucket
 
 {{if .Here.Immutable}}This bucket has Object Lock ({{deref .Here.Immutable}}). Deleted repository files stay as earlier versions until the lock ends. To read the repository as it was at a moment, serve it through rclone:
