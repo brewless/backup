@@ -34,6 +34,18 @@ jobs:
           sh build/fetch-tools.sh amd64 "$HOME/bin"
           echo "$HOME/bin" >> "$GITHUB_PATH"
           sudo apt-get update && sudo apt-get install -y fuse3 postgresql-client mariadb-client
+      # Before the run, so the account does not fill up night after night:
+      # brewless-e2e-* buckets and Bunny e2e-<hex>/ prefixes older than two
+      # days (a run's repository has a one-day Governance lock). Names only;
+      # see internal/sweep.
+      - name: Sweep old test buckets
+        env:
+          BB_E2E_SCW_ACCESS_KEY: ${{ secrets.BB_E2E_SCW_ACCESS_KEY }}
+          BB_E2E_SCW_SECRET_KEY: ${{ secrets.BB_E2E_SCW_SECRET_KEY }}
+          BB_E2E_BUNNY_ACCESS_KEY: ${{ secrets.BB_E2E_BUNNY_ACCESS_KEY }}
+          BB_E2E_BUNNY_SECRET_KEY: ${{ secrets.BB_E2E_BUNNY_SECRET_KEY }}
+          BB_E2E_BUNNY_BUCKET: ${{ vars.BB_E2E_BUNNY_BUCKET }}
+        run: go test -tags e2e -count=1 -timeout 20m -run '^TestSweep$' -v ./test/e2e/
       - name: End to end on the test account
         env:
           BB_E2E_SCW_ACCESS_KEY: ${{ secrets.BB_E2E_SCW_ACCESS_KEY }}
@@ -44,4 +56,4 @@ jobs:
           BB_E2E_WEBHOOK_SECRET: ${{ secrets.BB_E2E_WEBHOOK_SECRET }}
           BB_E2E_REGION: ${{ vars.BB_E2E_REGION || 'fr-par' }}
           BB_E2E_BUNNY_BUCKET: ${{ vars.BB_E2E_BUNNY_BUCKET }}
-        run: go test -tags e2e -count=1 -timeout 110m -v ./test/e2e/
+        run: go test -tags e2e -count=1 -timeout 110m -run '^TestScalewayAndBunny$' -v ./test/e2e/

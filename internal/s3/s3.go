@@ -736,3 +736,63 @@ func (c *Client) MultipartProbe(ctx context.Context, bucket, key string) error {
 type onlyReader struct{ r io.Reader }
 
 func (o *onlyReader) Read(p []byte) (int, error) { return o.r.Read(p) }
+
+// Bucket is one entry of ListBuckets.
+type Bucket struct {
+	Name         string    `xml:"Name"`
+	CreationDate time.Time `xml:"CreationDate"`
+}
+
+// ListBuckets lists the buckets the key's owner has at this endpoint (the
+// test sweep; the runner never lists buckets).
+func (c *Client) ListBuckets(ctx context.Context) ([]Bucket, error) {
+	resp, err := c.request(ctx, http.MethodGet, "", "", nil, nil, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var r struct {
+		Buckets []Bucket `xml:"Buckets>Bucket"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return nil, err
+	}
+	return r.Buckets, nil
+}
+
+// DeleteBucket removes an empty bucket (the test sweep).
+func (c *Client) DeleteBucket(ctx context.Context, bucket string) error {
+	resp, err := c.request(ctx, http.MethodDelete, bucket, "", nil, nil, nil, 0)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// Upload is an unfinished multipart upload.
+type Upload struct {
+	Key      string `xml:"Key"`
+	UploadID string `xml:"UploadId"`
+}
+
+// Uploads lists the unfinished multipart uploads of a bucket (first 1000).
+func (c *Client) Uploads(ctx context.Context, bucket string) ([]Upload, error) {
+	resp, err := c.request(ctx, http.MethodGet, bucket, "", url.Values{"uploads": {""}}, nil, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var r struct {
+		Uploads []Upload `xml:"Upload"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&r); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return r.Uploads, nil
+}
+
+// AbortUpload abandons an unfinished multipart upload.
+func (c *Client) AbortUpload(ctx context.Context, bucket string, u Upload) {
+	c.abortMultipart(ctx, bucket, u.Key, u.UploadID)
+}

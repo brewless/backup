@@ -3,8 +3,8 @@
 // Package e2e runs the runner against the real Scaleway and Bunny test
 // accounts (nightly-e2e.yml, not switched on). It creates buckets named
 // brewless-e2e-<random> in the test project only, with a one-day Object
-// Lock, and empties what it can afterwards; locked versions expire after a
-// day, and TestSweep removes e2e buckets older than two days.
+// Lock. TestSweep, which nightly-e2e.yml runs first, removes e2e buckets
+// and Bunny prefixes older than two days.
 package e2e
 
 import (
@@ -23,6 +23,7 @@ import (
 
 	"github.com/brewless/backup/internal/contract"
 	"github.com/brewless/backup/internal/s3"
+	"github.com/brewless/backup/internal/sweep"
 	"github.com/brewless/backup/internal/webhook"
 )
 
@@ -138,5 +139,42 @@ func TestScalewayAndBunny(t *testing.T) {
 	}
 	if _, _, err := dst.GetBytes(ctx, primary, "recovery.json"); err != nil {
 		t.Fatalf("kit: %v", err)
+	}
+}
+
+// TestSweep removes what earlier nights left: brewless-e2e-* buckets in
+// both regions TestScalewayAndBunny uses, and e2e-<hex>/ prefixes in the
+// Bunny bucket, once they are two days old (the repository's Governance
+// lock is one day). nightly-e2e.yml runs it before the end-to-end test.
+func TestSweep(t *testing.T) {
+	ak, sk := env(t, "BB_E2E_SCW_ACCESS_KEY"), env(t, "BB_E2E_SCW_SECRET_KEY")
+	const age = 48 * time.Hour
+	ctx := context.Background()
+	now := time.Now()
+	failed := false
+	report := func(where string, res sweep.Result, err error) {
+		if err != nil {
+			t.Errorf("%s: %v", where, err)
+			return
+		}
+		t.Logf("%s: removed %d: %v", where, len(res.Removed), res.Removed)
+		for name, why := range res.Kept {
+			t.Logf("%s: kept %s: %s", where, name, why)
+			failed = true
+		}
+	}
+	for _, r := range []string{"fr-par", "nl-ams"} {
+		res, err := sweep.Buckets(ctx, s3.New(s3.ScalewayEndpoint(r), r, ak, sk, false), now, age)
+		report("scaleway "+r, res, err)
+	}
+	if b := os.Getenv("BB_E2E_BUNNY_BUCKET"); b != "" {
+		c := s3.New("https://storage.bunnycdn.com", "de", env(t, "BB_E2E_BUNNY_ACCESS_KEY"), env(t, "BB_E2E_BUNNY_SECRET_KEY"), true)
+		res, err := sweep.Prefixes(ctx, c, b, now, age)
+		report("bunny "+b, res, err)
+	}
+	// Something older than two days that could not be removed is worth a
+	// look, but it must not keep tonight's run from starting.
+	if failed {
+		t.Log("some old e2e resources were kept; the next sweep tries again")
 	}
 }
