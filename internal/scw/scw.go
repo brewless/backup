@@ -276,6 +276,20 @@ func (c *Client) AccessSecret(ctx context.Context, region, secretID, revision st
 	return base64.StdEncoding.DecodeString(r.Data)
 }
 
+// AccessSecretRevision reads a revision ("latest" or a number) of a secret
+// and says which revision it was.
+func (c *Client) AccessSecretRevision(ctx context.Context, region, secretID, revision string) ([]byte, int, error) {
+	var r struct {
+		Data     string `json:"data"`
+		Revision int    `json:"revision"`
+	}
+	if err := c.do(ctx, "GET", "/secret-manager/v1beta1/regions/"+region+"/secrets/"+secretID+"/versions/"+revision+"/access", nil, nil, &r); err != nil {
+		return nil, 0, err
+	}
+	d, err := base64.StdEncoding.DecodeString(r.Data)
+	return d, r.Revision, err
+}
+
 // CreateSecretVersion stores a new version of a secret.
 func (c *Client) CreateSecretVersion(ctx context.Context, region, secretID string, data []byte) (int, error) {
 	in := map[string]any{"data": base64.StdEncoding.EncodeToString(data)}

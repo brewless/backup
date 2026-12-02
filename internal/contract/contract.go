@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/brewless/backup/internal/ids"
 	"time"
 )
 
@@ -85,6 +86,13 @@ const (
 	KindDatabase           = "database"
 	KindBucket             = "bucket"
 	KindConfig             = "config"
+
+	// Restore target kinds (request.schema.json).
+	TargetBucket               = "bucket"
+	TargetServerlessDatabase   = "serverless_database"
+	TargetManagedDatabase      = "managed_database"
+	TargetEnvironmentVariables = "environment_variables"
+	TargetConfiguration        = "configuration"
 )
 
 type Item struct {
@@ -335,6 +343,7 @@ const (
 	ErrCopyFailed             = "copy_failed"
 	ErrDeadline               = "deadline"
 	ErrAbandoned              = "abandoned"
+	ErrStale                  = "stale"
 	ErrInternal               = "internal"
 )
 
@@ -395,6 +404,8 @@ type RunRefused struct {
 	Command      string  `json:"command"`
 	Reason       string  `json:"reason"`
 	RunningRunID *string `json:"running_run_id"`
+	// Request is set when the refused run was started for a request.
+	Request *string `json:"request,omitempty"`
 }
 
 type Capabilities struct {
@@ -422,13 +433,29 @@ type Download struct {
 }
 
 type RestoreFinished struct {
-	Request  string    `json:"request"`
-	Status   string    `json:"status"`
-	Target   any       `json:"target"`
-	Bytes    int64     `json:"bytes"`
-	Objects  int64     `json:"objects"`
-	Download *Download `json:"download"`
-	Error    *Error    `json:"error"`
+	Request   string         `json:"request"`
+	Status    string         `json:"status"`
+	Target    any            `json:"target"`
+	Bytes     int64          `json:"bytes"`
+	Objects   int64          `json:"objects"`
+	Download  *Download      `json:"download"`
+	Variables *VariablesDiff `json:"variables,omitempty"`
+	Error     *Error         `json:"error"`
+}
+
+// VariablesDiff is the outcome of a variables restore: key names only,
+// never values.
+type VariablesDiff struct {
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+	Changed []string `json:"changed"`
+	Applied bool     `json:"applied"`
+	// After an apply: the new revision, every name in it and the sha256
+	// hex of the dotenv written. Revision is also set after a compare, as
+	// the revision the compare ran against.
+	Revision int      `json:"revision,omitempty"`
+	Keys     []string `json:"keys,omitempty"`
+	Checksum string   `json:"checksum,omitempty"`
 }
 
 type KeyHandover struct {
@@ -469,6 +496,11 @@ type Target struct {
 	Credentials string `json:"credentials,omitempty"`
 	Database    string `json:"database,omitempty"`
 	Prefix      string `json:"prefix,omitempty"`
+	// With credentials environment: the environment's secret id, and for
+	// a Managed Database its host and port.
+	Secret string `json:"secret,omitempty"`
+	Host   string `json:"host,omitempty"`
+	Port   int    `json:"port,omitempty"`
 }
 
 type RestoreRequest struct {
@@ -478,6 +510,13 @@ type RestoreRequest struct {
 	Paths       []string `json:"paths"`
 	Target      Target   `json:"target"`
 	Overwrite   bool     `json:"overwrite"`
+	// Apply is only for an environment_variables target: write the
+	// snapshot's values as a new revision of the environment's secret.
+	Apply bool `json:"apply,omitempty"`
+	// With apply: the keys to restore, and the secret revision the compare
+	// ran against.
+	Names    []string `json:"names,omitempty"`
+	Revision int      `json:"revision,omitempty"`
 }
 
 type DumpRequest struct {
@@ -534,6 +573,14 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 	switch kind {
 	case RequestRestore:
 		ok = r.Restore != nil
+		if ok {
+			if err := checkTarget(r.Restore.Target); err != nil {
+				return &r, fmt.Errorf("request %s: %w", r.ID, err)
+			}
+			if r.Restore.Apply && (r.Restore.Names == nil || r.Restore.Revision < 1) {
+				return &r, fmt.Errorf("request %s: apply needs names and revision", r.ID)
+			}
+		}
 	case RequestDump:
 		ok = r.Dump != nil
 	case RequestTestDestination:
@@ -547,6 +594,26 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 		return &r, fmt.Errorf("request %s has no %s body", r.ID, kind)
 	}
 	return &r, nil
+}
+
+// checkTarget holds a restore target to request.schema.json: Brewless's own
+// ULID and one of the Scaleway target kinds.
+func checkTarget(t Target) error {
+	if !ids.IsULID(t.ID) {
+		return fmt.Errorf("restore target id %q is not a ULID", t.ID)
+	}
+	switch t.Kind {
+	case TargetBucket, TargetServerlessDatabase, TargetManagedDatabase, TargetEnvironmentVariables, TargetConfiguration:
+	default:
+		return fmt.Errorf("restore target kind %q is not supported", t.Kind)
+	}
+	if t.Name == "" {
+		return errors.New("restore target has no name")
+	}
+	if t.Credentials == "environment" && t.Secret == "" {
+		return errors.New("restore target with credentials environment has no secret")
+	}
+	return nil
 }
 
 // ---- recovery.json ----

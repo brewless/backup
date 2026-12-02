@@ -39,8 +39,10 @@ type Runner struct {
 	Env     *Env
 	Command string // backup | maintain | run
 	Trigger string // schedule | manual | cli | rollout
-	RunID   string
-	Started time.Time
+	// RequestID is the request a `run` was started for, if any.
+	RequestID string
+	RunID     string
+	Started   time.Time
 
 	Store *state.Store
 	Hook  *webhook.Sender
@@ -445,7 +447,12 @@ func (r *Runner) ReportRefused(ctx context.Context, ref *Refused) int {
 	if ref.Running != "" {
 		running = &ref.Running
 	}
-	rep := r.report(contract.EventRunRefused, contract.RunRefused{Command: r.Command, Reason: ref.Reason, RunningRunID: running})
+	refused := contract.RunRefused{Command: r.Command, Reason: ref.Reason, RunningRunID: running}
+	if r.RequestID != "" {
+		id := r.RequestID
+		refused.Request = &id
+	}
+	rep := r.report(contract.EventRunRefused, refused)
 	if err := r.Hook.Once(ctx, marshal(rep)); err != nil {
 		r.log().Warn("run.refused not delivered", "error", scrub.Default.String(err.Error()))
 	}

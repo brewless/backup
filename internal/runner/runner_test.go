@@ -262,6 +262,7 @@ func TestExpiredRequestIsRefused(t *testing.T) {
 	b, _ := json.Marshal(m)
 	f.s3.PutObject("state", envID+"/requests/"+m["id"].(string)+".json", b, nil)
 	r := f.runner(t, "run")
+	r.RequestID = m["id"].(string)
 	if err := r.Begin(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +271,7 @@ func TestExpiredRequestIsRefused(t *testing.T) {
 	}
 	ev := f.hook.events()
 	last := ev[len(ev)-1]
-	if last["event"] != "run.refused" || last["data"].(map[string]any)["reason"] != "expired_request" {
+	if last["event"] != "run.refused" || last["data"].(map[string]any)["reason"] != "expired_request" || last["data"].(map[string]any)["request"] != m["id"] {
 		t.Fatal(last)
 	}
 	if f.s3.Object("state", envID+"/requests/"+m["id"].(string)+".json") != nil {
@@ -328,4 +329,32 @@ func TestNoSecretsInLogsOrReports(t *testing.T) {
 		}
 	}
 	validateReports(t, f.hook)
+}
+
+func TestDiffDotenv(t *testing.T) {
+	cur := []byte("APP_KEY=one\nDB_PASSWORD=pw\n# comment\nexport ONLY_NOW=\"x\"\nSAME=1\n")
+	snap := []byte("APP_KEY=two\nSAME='1'\nONLY_THEN=y\n1BAD=z\n")
+	d := DiffDotenv(cur, snap)
+	if strings.Join(d.Added, ",") != "ONLY_THEN" || strings.Join(d.Removed, ",") != "DB_PASSWORD,ONLY_NOW" || strings.Join(d.Changed, ",") != "APP_KEY" || d.Applied {
+		t.Fatalf("%+v", d)
+	}
+	b, _ := json.Marshal(d)
+	for _, v := range []string{"one", "two", "pw"} {
+		if strings.Contains(string(b), `"`+v+`"`) {
+			t.Fatalf("a value reached the diff: %s", b)
+		}
+	}
+}
+
+func TestMergeDotenv(t *testing.T) {
+	cur := []byte("# app\nAPP_KEY=now\nKEEP=today\nGONE_LATER=x\nCHOSEN_ABSENT=y\n")
+	snap := []byte("APP_KEY=then\nKEEP=old\nONLY_THEN=z\n")
+	got := string(MergeDotenv(cur, snap, []string{"APP_KEY", "ONLY_THEN", "CHOSEN_ABSENT"}))
+	want := "# app\nAPP_KEY=then\nKEEP=today\nGONE_LATER=x\nONLY_THEN=z\n"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if got := string(MergeDotenv(cur, snap, []string{})); got != string(cur) {
+		t.Fatalf("no names must keep today's dotenv, got:\n%s", got)
+	}
 }

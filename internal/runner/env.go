@@ -101,6 +101,9 @@ func LoadEnv(getenv func(string) string) (*Env, error) {
 	if v := getenv("BB_DEV_RCLONE_DIR_CACHE"); v != "" {
 		rclone.DirCacheTime = v // measurements of mount memory (T10)
 	}
+	if v := getenv("BB_DEV_DB_SSLMODE"); v != "" {
+		EnvironmentSSLMode = v // test databases without TLS
+	}
 	if v := getenv("BB_DEV_PG_FORMAT"); v != "" {
 		DumpFormat = v // measurements of the dump format (ADR 0020, T6)
 	}

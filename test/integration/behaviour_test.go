@@ -57,9 +57,18 @@ func TestPostgresVersions(t *testing.T) {
 				target := "t_" + randHex(4)
 				psql(t, pg.host, "postgres", "create database "+target)
 				tid := ulid()
-				e.dbSecret(tid, map[string]any{"user": "postgres", "password": os.Getenv("BB_IT_PG_PASSWORD"), "host": pg.host, "port": 5432, "sslmode": "disable"})
+				tgt := map[string]any{"id": tid, "kind": "managed_database", "name": target, "credentials": "secret", "database": target}
+				if c.item.ID == n.ID {
+					// credentials environment: the application's own user from
+					// the newest revision of the environment's secret.
+					sid := e.api.secret("app-production-env-"+randHex(3), []byte("APP_KEY=x\nDB_USERNAME=postgres\nDB_PASSWORD="+os.Getenv("BB_IT_PG_PASSWORD")+"\n"))
+					tgt = map[string]any{"id": tid, "kind": "managed_database", "name": target, "credentials": "environment", "secret": sid, "host": pg.host, "port": 5432, "database": target}
+					e.vars["BB_DEV_DB_SSLMODE"] = "disable"
+				} else {
+					e.dbSecret(tid, map[string]any{"user": "postgres", "password": os.Getenv("BB_IT_PG_PASSWORD"), "host": pg.host, "port": 5432, "sslmode": "disable"})
+				}
 				req := e.request("restore", map[string]any{"restore": map[string]any{"point": "run:" + run, "destination": p.ID, "item": c.item.ID, "paths": []string{},
-					"target": map[string]any{"id": tid, "kind": "database", "name": target, "credentials": "secret", "database": target}, "overwrite": false}})
+					"target": tgt, "overwrite": false}})
 				if r := e.run("run", "restore", "--request", req); r.code != 0 {
 					t.Fatalf("restore of %s exit %d\n%s", c.item.Name, r.code, r.stdout)
 				}
@@ -102,7 +111,7 @@ func TestMariaDB(t *testing.T) {
 	tid := ulid()
 	e.dbSecret(tid, creds)
 	req := e.request("restore", map[string]any{"restore": map[string]any{"point": "run:" + e.status().Last.RunID, "destination": p.ID, "item": it.ID, "paths": []string{},
-		"target": map[string]any{"id": tid, "kind": "database", "name": target, "credentials": "secret", "database": target}, "overwrite": false}})
+		"target": map[string]any{"id": tid, "kind": "managed_database", "name": target, "credentials": "secret", "database": target}, "overwrite": false}})
 	if r := e.run("run", "restore", "--request", req); r.code != 0 {
 		t.Fatalf("restore exit %d\n%s", r.code, r.stdout)
 	}
@@ -363,7 +372,7 @@ func TestCorruptPackAndSecondaryRestore(t *testing.T) {
 	e.dbSecret(tid, map[string]any{"user": "postgres", "password": os.Getenv("BB_IT_PG_PASSWORD"), "host": pg.host, "port": 5432, "sslmode": "disable"})
 	run := e.hook.find("run.finished")[0]["run_id"].(string)
 	req := e.request("restore", map[string]any{"restore": map[string]any{"point": "run:" + run, "destination": s.ID, "item": it.ID, "paths": []string{},
-		"target": map[string]any{"id": tid, "kind": "database", "name": target, "credentials": "secret", "database": target}, "overwrite": false}})
+		"target": map[string]any{"id": tid, "kind": "managed_database", "name": target, "credentials": "secret", "database": target}, "overwrite": false}})
 	if r := e.run("run", "restore", "--request", req); r.code != 0 {
 		t.Fatalf("restore from the secondary exit %d\n%s", r.code, r.stdout)
 	}

@@ -202,21 +202,21 @@ func newAPI(t *testing.T) *fakeAPI {
 		vs := a.secrets[r.PathValue("id")]
 		rev := r.PathValue("rev")
 		var d []byte
-		if rev == "latest" && len(vs) > 0 {
-			d = vs[len(vs)-1]
+		var n int
+		if rev == "latest" {
+			n = len(vs)
 		} else {
-			var n int
 			fmt.Sscanf(rev, "%d", &n)
-			if n >= 1 && n <= len(vs) {
-				d = vs[n-1]
-			}
+		}
+		if n >= 1 && n <= len(vs) {
+			d = vs[n-1]
 		}
 		if d == nil {
 			w.WriteHeader(404)
 			fmt.Fprint(w, `{"message":"not found","type":"not_found"}`)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"data": base64.StdEncoding.EncodeToString(d)})
+		json.NewEncoder(w).Encode(map[string]any{"data": base64.StdEncoding.EncodeToString(d), "revision": n})
 	})
 	mux.HandleFunc("/serverless-sqldb/v1alpha1/regions/{region}/backups", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()

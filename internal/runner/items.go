@@ -237,6 +237,18 @@ func (r *Runner) exportURL(ctx context.Context, serverless bool, region, backupI
 
 // dbConn finds how to reach a database: through IAM (Serverless SQL) or a
 // mounted secret (Managed), by the item's (or a restore target's) id.
+// serverlessHost is a Serverless SQL database's host: its endpoint when the
+// API gives one, the documented name otherwise.
+func (r *Runner) serverlessHost(ctx context.Context, region, externalID string) string {
+	host := externalID + ".pg.sdb." + region + ".scw.cloud"
+	if d, err := r.API.ServerlessDatabaseGet(ctx, region, externalID); err == nil && d.Endpoint != "" {
+		if h := hostFromEndpoint(d.Endpoint); h != "" {
+			host = h
+		}
+	}
+	return host
+}
+
 func (r *Runner) dbConn(ctx context.Context, id, kind, region, externalID, credentials, database, engine string) (db.Conn, error) {
 	c := db.Conn{Engine: engine, Database: database, SSLMode: "require"}
 	switch credentials {
@@ -246,12 +258,7 @@ func (r *Runner) dbConn(ctx context.Context, id, kind, region, externalID, crede
 			return c, fmt.Errorf("finding the IAM principal of the runner's key: %w", err)
 		}
 		c.User, c.Password, c.Port = user, r.Env.SecretKey, 5432
-		c.Host = externalID + ".pg.sdb." + region + ".scw.cloud"
-		if d, err := r.API.ServerlessDatabaseGet(ctx, region, externalID); err == nil && d.Endpoint != "" {
-			if h := hostFromEndpoint(d.Endpoint); h != "" {
-				c.Host = h
-			}
-		}
+		c.Host = r.serverlessHost(ctx, region, externalID)
 		return c, nil
 	case "secret", "":
 		s, err := r.Env.DB(id)

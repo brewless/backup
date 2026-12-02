@@ -5,12 +5,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -24,6 +28,7 @@ import (
 	"github.com/brewless/backup/internal/restic"
 	"github.com/brewless/backup/internal/s3"
 	"github.com/brewless/backup/internal/scrub"
+	"github.com/brewless/backup/internal/scw"
 )
 
 // RunRequest is `run <kind> --request <id>`: read and check the request,
@@ -146,15 +151,212 @@ func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.Re
 	}
 	kind, _ := snaps[0].Tag("kind")
 	r.SetItem("restore " + rq.Target.Name)
-	switch kind {
-	case "database":
-		item, _ := r.Plan.Item(rq.Item)
-		return r.restoreDatabase(ctx, repo, snaps, item, req, out)
-	case "bucket":
+	// The target kind says what happens; the snapshot has to fit it.
+	want := map[string]string{
+		contract.TargetBucket:               contract.KindBucket,
+		contract.TargetServerlessDatabase:   contract.KindDatabase,
+		contract.TargetManagedDatabase:      contract.KindDatabase,
+		contract.TargetEnvironmentVariables: contract.KindConfig,
+	}[rq.Target.Kind]
+	if rq.Target.Kind == contract.TargetConfiguration {
+		return fail(contract.ErrPlan, errors.New("a configuration restore is a dump of config/env-snapshot.json, applied by the control plane"))
+	}
+	if want == "" || kind != want {
+		return fail(contract.ErrPlan, fmt.Errorf("a %s snapshot cannot be restored to a %s target", kind, rq.Target.Kind))
+	}
+	if rq.Apply && rq.Target.Kind != contract.TargetEnvironmentVariables {
+		return fail(contract.ErrPlan, errors.New("apply is only for an environment_variables target"))
+	}
+	switch rq.Target.Kind {
+	case contract.TargetEnvironmentVariables:
+		return r.restoreVariables(ctx, repo, snaps, rq, out)
+	case contract.TargetBucket:
 		return r.restoreBucket(ctx, repo, snaps, rq, out)
 	default:
-		return fail(contract.ErrPlan, fmt.Errorf("restoring a %s snapshot is done by the control plane from a download", kind))
+		item, _ := r.Plan.Item(rq.Item)
+		return r.restoreDatabase(ctx, repo, snaps, item, req, out)
 	}
+}
+
+// restoreVariables compares the snapshot's config/env.dotenv with the newest
+// revision of the environment's secret (target.external_id) and reports the
+// key names that differ. With apply it writes a new revision in which every
+// chosen name takes the snapshot's value (or is removed when the snapshot
+// lacks it) and every other name keeps today's value; when the secret moved
+// past the compared revision it refuses with stale and writes nothing.
+// Values never leave the job: not in a report, not in a log.
+func (r *Runner) restoreVariables(ctx context.Context, repo *restic.Repo, snaps []restic.Snapshot, rq *contract.RestoreRequest, out contract.RestoreFinished) contract.RestoreFinished {
+	fail := func(code string, err error) contract.RestoreFinished {
+		out.Error = cerr(code, err)
+		r.log().Error("restore failed", "error", out.Error.Message)
+		return out
+	}
+	snap := snaps[0]
+	if len(snap.Paths) == 0 {
+		return fail(contract.ErrPlan, errors.New("the configuration snapshot has no paths"))
+	}
+	var saved bytes.Buffer
+	if err := repo.Dump(ctx, snap.ID, "/"+restic.LayoutPath(snap.Paths[0])+"/env.dotenv", &saved, false); err != nil {
+		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "cannot") {
+			return fail(contract.ErrPlan, errors.New("this recovery point holds no variables (the plan had secrets switched off)"))
+		}
+		return fail(classifyDest(err, contract.ErrInternal), err)
+	}
+	registerDotenv(saved.Bytes())
+
+	secretID := rq.Target.ExternalID
+	if secretID == "" {
+		return fail(contract.ErrPlan, errors.New("the variables target names no secret (external_id)"))
+	}
+	current, rev, err := r.API.AccessSecretRevision(ctx, r.Env.Region, secretID, "latest")
+	if err != nil {
+		code := contract.ErrSecretMissing
+		if scw.IsDenied(err) {
+			code = contract.ErrSourceDenied
+		}
+		return fail(code, fmt.Errorf("reading the environment's secret: %w", err))
+	}
+	registerDotenv(current)
+
+	diff := DiffDotenv(current, saved.Bytes())
+	diff.Revision = rev
+	out.Variables = &diff
+	if rq.Apply {
+		if rev > rq.Revision {
+			return fail(contract.ErrStale, fmt.Errorf("the environment's secret is at revision %d, newer than the compared revision %d; nothing was written", rev, rq.Revision))
+		}
+		data := MergeDotenv(current, saved.Bytes(), rq.Names)
+		newRev, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secretID, data)
+		if err != nil {
+			code := contract.ErrInternal
+			if scw.IsDenied(err) {
+				code = contract.ErrDestinationDenied
+			}
+			return fail(code, fmt.Errorf("writing the new revision of the environment's secret: %w", err))
+		}
+		sum := sha256.Sum256(data)
+		diff.Applied, diff.Revision, diff.Checksum = true, newRev, hex.EncodeToString(sum[:])
+		diff.Keys = []string{}
+		for k := range parseDotenv(data) {
+			if envKeyRe.MatchString(k) {
+				diff.Keys = append(diff.Keys, k)
+			}
+		}
+		sort.Strings(diff.Keys)
+		r.log().Info("variables restored as a new secret revision", "revision", newRev, "names", len(rq.Names))
+	}
+	out.Objects = 1
+	out.Status = contract.StatusSuccessful
+	r.log().Info("variables compared", "revision", rev, "added", len(diff.Added), "removed", len(diff.Removed), "changed", len(diff.Changed), "applied", diff.Applied)
+	return out
+}
+
+// MergeDotenv builds the new revision: today's dotenv line by line, where a
+// chosen name takes the snapshot's line (or is dropped when the snapshot
+// lacks it), followed by the chosen names only the snapshot has, in the
+// snapshot's order. Every other line, comments included, stays as it is.
+func MergeDotenv(current, snapshot []byte, names []string) []byte {
+	chosen := map[string]bool{}
+	for _, n := range names {
+		chosen[n] = true
+	}
+	snapLines := map[string]string{}
+	var snapOrder []string
+	for _, line := range strings.Split(string(snapshot), "\n") {
+		if k, ok := dotenvKey(line); ok {
+			if _, seen := snapLines[k]; !seen {
+				snapOrder = append(snapOrder, k)
+			}
+			snapLines[k] = strings.TrimSuffix(line, "\r")
+		}
+	}
+	var out []string
+	done := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimRight(string(current), "\n"), "\n") {
+		k, ok := dotenvKey(line)
+		if !ok || !chosen[k] {
+			out = append(out, line)
+			continue
+		}
+		if done[k] {
+			continue
+		}
+		done[k] = true
+		if sl, ok := snapLines[k]; ok {
+			out = append(out, sl)
+		}
+	}
+	for _, k := range snapOrder {
+		if chosen[k] && !done[k] {
+			out = append(out, snapLines[k])
+		}
+	}
+	for len(out) > 0 && out[0] == "" {
+		out = out[1:]
+	}
+	return []byte(strings.Join(out, "\n") + "\n")
+}
+
+// dotenvKey returns the name a dotenv line sets, if it sets one.
+func dotenvKey(line string) (string, bool) {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "#") {
+		return "", false
+	}
+	k, _, ok := strings.Cut(t, "=")
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(k), "export ")), true
+}
+
+var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// parseDotenv returns key → raw value. Comments, blank lines and an
+// `export ` prefix are skipped; a later line wins over an earlier one.
+func parseDotenv(data []byte) map[string]string {
+	m := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(k), "export "))
+		m[k] = strings.Trim(strings.TrimSpace(v), `"'`)
+	}
+	return m
+}
+
+// DiffDotenv compares the current variables with the snapshot's, by key
+// name: added are in the snapshot only (a restore adds them back), removed
+// are in the current revision only, changed differ in value. Names that are
+// not valid variable names are left out of the report.
+func DiffDotenv(current, snapshot []byte) contract.VariablesDiff {
+	cur, snap := parseDotenv(current), parseDotenv(snapshot)
+	d := contract.VariablesDiff{Added: []string{}, Removed: []string{}, Changed: []string{}}
+	for k, v := range snap {
+		if !envKeyRe.MatchString(k) {
+			continue
+		}
+		if cv, ok := cur[k]; !ok {
+			d.Added = append(d.Added, k)
+		} else if cv != v {
+			d.Changed = append(d.Changed, k)
+		}
+	}
+	for k := range cur {
+		if _, ok := snap[k]; !ok && envKeyRe.MatchString(k) {
+			d.Removed = append(d.Removed, k)
+		}
+	}
+	sort.Strings(d.Added)
+	sort.Strings(d.Removed)
+	sort.Strings(d.Changed)
+	return d
 }
 
 func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps []restic.Snapshot, item contract.Item, req *contract.Request, out contract.RestoreFinished) contract.RestoreFinished {
@@ -184,10 +386,8 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 		engine = "postgresql"
 	}
 	t := rq.Target
+	// The target's secret is mounted by the target's own id.
 	id := t.ID
-	if id == "" {
-		id = t.ExternalID
-	}
 	region := t.Region
 	if region == "" {
 		region = item.Region
@@ -197,10 +397,23 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 		database = item.Database
 	}
 	creds := t.Credentials
-	if creds == "" && t.Kind == contract.KindServerlessDatabase {
+	switch {
+	case creds == "" && t.Secret != "":
+		creds = "environment"
+	case creds == "" && t.Kind == contract.KindServerlessDatabase:
 		creds = "iam"
 	}
-	conn, err := r.dbConn(ctx, id, t.Kind, region, t.ExternalID, creds, database, engine)
+	connKind := t.Kind
+	if t.Kind == contract.TargetManagedDatabase {
+		connKind = contract.KindDatabase
+	}
+	var conn db.Conn
+	var err error
+	if creds == "environment" {
+		conn, err = r.environmentConn(ctx, t, region, database, engine)
+	} else {
+		conn, err = r.dbConn(ctx, id, connKind, region, t.ExternalID, creds, database, engine)
+	}
 	if err != nil {
 		code := contract.ErrSourceUnreachable
 		if errors.Is(err, errSecret) {
@@ -223,12 +436,8 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 			return fail(contract.ErrDumpFailed, fmt.Errorf("snapshot of the target before overwriting: %w", err))
 		}
 	}
-	targetMajor := 0
 	if engine == "postgresql" {
 		v, err := targetPGVersion(ctx, conn)
-		if err == nil {
-			targetMajor = majorOf(v)
-		}
 		if err == nil && meta.ServerVersion != "" && majorOf(v) < majorOf(meta.ServerVersion) {
 			r.log().Warn("the target's PostgreSQL is older than the source's", "target_version", v, "source_version", meta.ServerVersion)
 		}
@@ -244,7 +453,10 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 		cmd = exec.CommandContext(ctx, "mariadb", append(db.MySQLArgs(conn), conn.Database)...)
 		cmd.Env = append(restrictedEnv(), db.MySQLEnv(conn)...)
 	} else {
-		cmd = exec.CommandContext(ctx, "psql", "--no-psqlrc", "-X", "-q", "-v", "ON_ERROR_STOP=1")
+		// One transaction, with the dump's SETs made local to it (see
+		// db.SessionLocalWriter): nothing leaks into pooled sessions, and a
+		// failed restore leaves the target as it was.
+		cmd = exec.CommandContext(ctx, "psql", "--no-psqlrc", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction")
 		cmd.Env = append(restrictedEnv(), db.PGEnv(conn)...)
 	}
 	stdin, err := cmd.StdinPipe()
@@ -258,10 +470,15 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 		return fail(contract.ErrInternal, err)
 	}
 	cw := &counter{w: stdin}
-	fw := db.CompatWriter(cw, targetMajor)
-	dumpErr := repo.Dump(ctx, data.ID, "/"+restic.LayoutPath(data.Paths[0]), fw, false)
-	if dumpErr == nil {
-		dumpErr = db.Flush(fw)
+	var dumpErr error
+	if engine == "mysql" {
+		dumpErr = repo.Dump(ctx, data.ID, "/"+restic.LayoutPath(data.Paths[0]), cw, false)
+	} else {
+		sl := db.NewSessionLocalWriter(cw)
+		dumpErr = repo.Dump(ctx, data.ID, "/"+restic.LayoutPath(data.Paths[0]), sl, false)
+		if dumpErr == nil {
+			dumpErr = sl.Flush()
+		}
 	}
 	stdin.Close()
 	waitErr := cmd.Wait()
@@ -276,6 +493,38 @@ func (r *Runner) restoreDatabase(ctx context.Context, repo *restic.Repo, snaps [
 	out.Status = contract.StatusSuccessful
 	r.log().Info("database restored", "target", t.Name, "bytes", cw.n)
 	return out
+}
+
+// EnvironmentSSLMode is the sslmode of a credentials environment sign-in;
+// only BB_DEV_DB_SSLMODE changes it.
+var EnvironmentSSLMode = "require"
+
+// environmentConn signs in as the application's own user: DB_USERNAME and
+// DB_PASSWORD from the newest revision of the environment's secret
+// (target.secret), so the restored data belongs to that user. Serverless SQL
+// is found by external_id; a Managed Database by the target's host and port.
+func (r *Runner) environmentConn(ctx context.Context, t contract.Target, region, database, engine string) (db.Conn, error) {
+	c := db.Conn{Engine: engine, Database: database, SSLMode: EnvironmentSSLMode}
+	data, _, err := r.API.AccessSecretRevision(ctx, r.Env.Region, t.Secret, "latest")
+	if err != nil {
+		return c, fmt.Errorf("%w: reading the environment's secret: %w", errSecret, err)
+	}
+	registerDotenv(data)
+	vars := parseDotenv(data)
+	c.User, c.Password = vars["DB_USERNAME"], vars["DB_PASSWORD"]
+	if c.User == "" || c.Password == "" {
+		return c, fmt.Errorf("%w: the environment's secret has no DB_USERNAME or DB_PASSWORD", errSecret)
+	}
+	switch t.Kind {
+	case contract.TargetServerlessDatabase:
+		c.Host, c.Port = r.serverlessHost(ctx, region, t.ExternalID), 5432
+	default:
+		if t.Host == "" || t.Port == 0 {
+			return c, errors.New("a Managed Database target with credentials environment needs host and port")
+		}
+		c.Host, c.Port = t.Host, t.Port
+	}
+	return c, nil
 }
 
 func nameOf(s restic.Snapshot) string { return s.Name() }

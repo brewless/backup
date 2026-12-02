@@ -143,8 +143,12 @@ func (s *Store) PutHandover(ctx context.Context, request string, v any) error {
 	return err
 }
 
-// PutKit writes kit/recovery.json.
-func (s *Store) PutKit(ctx context.Context, raw []byte) error {
-	_, err := s.S3.Put(ctx, s.Bucket, s.key("kit/recovery.json"), raw, &s3.PutOptions{ContentType: "application/json"})
+// PutKit writes kit/recovery.json and kit/RECOVERY.md, the same files as at
+// every destination; the console's kit download reads them.
+func (s *Store) PutKit(ctx context.Context, raw, md []byte) error {
+	if _, err := s.S3.Put(ctx, s.Bucket, s.key("kit/recovery.json"), raw, &s3.PutOptions{ContentType: "application/json"}); err != nil {
+		return err
+	}
+	_, err := s.S3.Put(ctx, s.Bucket, s.key("kit/RECOVERY.md"), md, &s3.PutOptions{ContentType: "text/markdown; charset=utf-8"})
 	return err
 }

@@ -559,7 +559,17 @@ func (r *Runner) writeKit(ctx context.Context, primaryRepo *restic.Repo, envSnap
 			errs = append(errs, fmt.Errorf("%s: %w", d.ID, err))
 		}
 	}
-	if err := r.Store.PutKit(ctx, raw); err != nil {
+	// The state bucket's copy reads as the primary's RECOVERY.md.
+	here := repos[0]
+	for _, rr := range repos {
+		if rr.Role == "primary" {
+			here = rr
+			break
+		}
+	}
+	if md, err := kit.Markdown(rec, here); err != nil {
+		errs = append(errs, err)
+	} else if err := r.Store.PutKit(ctx, raw, md); err != nil {
 		errs = append(errs, err)
 	}
 	return hash, errors.Join(errs...)

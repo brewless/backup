@@ -5,6 +5,8 @@ package integration
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -184,6 +186,12 @@ func TestEndToEnd(t *testing.T) {
 	if !bytes.Contains(dotenv, []byte(dotenvValue)) {
 		t.Error("the dotenv is not in the configuration snapshot")
 	}
+	// The Recovery Kit is in the state bucket too, both files.
+	for _, k := range []string{"kit/recovery.json", "kit/RECOVERY.md"} {
+		if b, _, err := admin(t).GetBytes(ctx, e.state, e.id+"/"+k); err != nil || len(b) == 0 {
+			t.Errorf("state bucket %s: %v", k, err)
+		}
+	}
 	meta, _ := e.restic(primary, e.password, "dump", "--tag", "item:"+dbItem.ID+",part:meta", "latest", "/db/app-db.meta.json")
 	var m map[string]any
 	json.Unmarshal(meta, &m)
@@ -239,7 +247,7 @@ func TestEndToEnd(t *testing.T) {
 	runID := st.Last.RunID
 	reqID := e.request("restore", map[string]any{"restore": map[string]any{
 		"point": "run:" + runID, "destination": primary.ID, "item": dbItem.ID, "paths": []string{},
-		"target":    map[string]any{"id": targetID, "kind": "database", "name": target, "external_id": "inst-new", "credentials": "secret", "database": target},
+		"target":    map[string]any{"id": targetID, "kind": "managed_database", "name": target, "external_id": "inst-new", "credentials": "secret", "database": target},
 		"overwrite": false}})
 	r = e.run("run", "restore", "--request", reqID)
 	if r.code != 0 {
@@ -260,7 +268,7 @@ func TestEndToEnd(t *testing.T) {
 	bucket(t, restored, "", 0)
 	reqID = e.request("restore", map[string]any{"restore": map[string]any{
 		"point": "run:" + runID, "destination": secondary.ID, "item": bItem.ID, "paths": []string{},
-		"target": map[string]any{"kind": "bucket", "name": restored, "region": "fr-par"}, "overwrite": false}})
+		"target": map[string]any{"id": ulid(), "kind": "bucket", "name": restored, "region": "fr-par"}, "overwrite": false}})
 	r = e.run("run", "restore", "--request", reqID)
 	if r.code != 0 {
 		t.Fatalf("bucket restore exit %d:\n%s", r.code, r.stdout)
@@ -297,6 +305,54 @@ func TestEndToEnd(t *testing.T) {
 	zst, _, err := c.GetBytes(ctx, e.state, e.id+"/downloads/app-mysql.sql.zst")
 	if err != nil || len(zst) < 100 || !bytes.HasPrefix(zst, []byte{0x28, 0xb5, 0x2f, 0xfd}) {
 		t.Fatalf("download: %v (%d bytes)", err, len(zst))
+	}
+
+	// A variables restore (T-C4). The secret moved on since the backup
+	// (revision 2). First the key-name diff against the newest revision; then
+	// an apply against a stale revision, refused; then the apply of two
+	// chosen names. No value reaches a report or the log.
+	newValue := "now-" + randHex(8)
+	e.api.mu.Lock()
+	e.api.secrets[dotenvID] = append(e.api.secrets[dotenvID], []byte("APP_KEY=base64:"+newValue+"\nADDED_LATER=x-"+newValue+"\n"))
+	e.api.mu.Unlock()
+	varTarget := map[string]any{"id": ulid(), "kind": "environment_variables", "name": "app/production", "external_id": dotenvID}
+	variablesRun := func(extra map[string]any, wantCode int) map[string]any {
+		t.Helper()
+		body := map[string]any{"point": "run:" + runID, "destination": primary.ID, "item": e.id, "paths": []string{}, "target": varTarget, "overwrite": false}
+		for k, v := range extra {
+			body[k] = v
+		}
+		reqID := e.request("restore", map[string]any{"restore": body})
+		r := e.run("run", "restore", "--request", reqID)
+		if r.code != wantCode {
+			t.Fatalf("variables restore %v: exit %d, want %d\n%s", extra, r.code, wantCode, r.stdout)
+		}
+		for _, v := range []string{dotenvValue, newValue, dbPassword} {
+			if strings.Contains(r.stdout, v) || strings.Contains(e.hook.all(), v) {
+				t.Fatalf("a variable value reached the log or a report (%v)", extra)
+			}
+		}
+		rfs := e.hook.find("restore.finished")
+		return rfs[len(rfs)-1]["data"].(map[string]any)
+	}
+	d := variablesRun(map[string]any{"apply": false}, 0)
+	got, _ := json.Marshal(d["variables"])
+	if want := `{"added":["DB_PASSWORD"],"applied":false,"changed":["APP_KEY"],"removed":["ADDED_LATER"],"revision":2}`; string(got) != want {
+		t.Fatalf("compare: %s, want %s", got, want)
+	}
+	d = variablesRun(map[string]any{"apply": true, "names": []string{"APP_KEY"}, "revision": 1}, 3)
+	if d["error"].(map[string]any)["code"] != "stale" || len(e.api.secrets[dotenvID]) != 2 {
+		t.Fatalf("a stale apply: %v, %d revisions", d["error"], len(e.api.secrets[dotenvID]))
+	}
+	d = variablesRun(map[string]any{"apply": true, "names": []string{"APP_KEY", "DB_PASSWORD"}, "revision": 2}, 0)
+	v := d["variables"].(map[string]any)
+	written := e.api.latest(dotenvID)
+	sum := sha256.Sum256(written)
+	if v["applied"] != true || v["revision"] != float64(3) || v["checksum"] != hex.EncodeToString(sum[:]) || fmt.Sprint(v["keys"]) != "[ADDED_LATER APP_KEY DB_PASSWORD]" {
+		t.Fatalf("apply: %v", v)
+	}
+	if want := "APP_KEY=base64:" + dotenvValue + "\nADDED_LATER=x-" + newValue + "\nDB_PASSWORD=" + dbPassword + "\n"; string(written) != want {
+		t.Fatal("the new revision is not today's dotenv with the two chosen names from the snapshot")
 	}
 
 	// The capability test.

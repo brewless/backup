@@ -148,6 +148,9 @@ func command(ctx context.Context, cmd string, args []string, stderr io.Writer) i
 		env.WorkDir = *workDir
 	}
 	r := runner.New(env, cmd, *trigger)
+	if cmd == "run" && sub != "selftest" {
+		r.RequestID = strings.ToLower(*request)
+	}
 	if envErr != nil {
 		logx.L().Error("configuration error", "error", envErr.Error())
 		r.FailEarly(ctx, contract.ErrConfig, envErr)
