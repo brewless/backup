@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "01mab2c3d4e5f6g7h8j9k0m1n4",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "kind": "restore",
+  "written_at": "2026-12-02T09:00:00Z",
+  "expires_at": "2026-12-02T10:00:00Z",
+  "restore": {
+    "point": "run:59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "destination": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+    "item": "01m50050fz9g3ap6az4zajqk2n",
+    "paths": [],
+    "target": {
+      "id": "01m7r2s3t4v5w6x7y8z9a0b1c3",
+      "kind": "environment_variables",
+      "name": "privasearch/production",
+      "external_id": "5a6b7c8d-1111-4222-8333-944455556666"
+    },
+    "overwrite": false,
+    "apply": true,
+    "names": [
+      "MAIL_PASSWORD",
+      "FEATURE_X"
+    ],
+    "revision": 12
+  }
+}

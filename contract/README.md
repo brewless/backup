@@ -9,7 +9,7 @@ These files are a **copy**. The source of truth is `docs/backups/` in the privat
 | `schemas/*.schema.json` | JSON Schema (draft-07) of `plan.json`, `env-snapshot.json`, `status.json`, the webhook reports, the requests and `recovery.json`. Where the text and a schema disagree, the schema wins |
 | `examples/` | Valid documents; `examples/invalid/` holds documents each schema must refuse |
 
-Copied from `brewless/app` at commit `6f92dec7e58aa9273527c68d7d800415366ec9d1` (branch `feat/bl-393-backups-contract`, 1 December 2026).
+Copied from `brewless/app` at commit `10ca8871` (branch `feat/bl-393-backups-contract`, 2 December 2026).
 
 `go test ./internal/contract/` checks that every example passes or fails its schema as it should. The runner's own tests check that everything it writes matches the schemas: `status.json`, every report, `runs/*.json` and `recovery.json`. When the contract changes in `brewless/app`, copy the directory again and update the commit above. A change that breaks these tests is a change to the runner too.
 

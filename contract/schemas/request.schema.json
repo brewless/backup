@@ -67,31 +67,121 @@
         "target": {
           "type": "object",
           "required": [
+            "id",
             "kind",
             "name"
           ],
           "properties": {
+            "id": {
+              "$ref": "#/definitions/ulid"
+            },
             "kind": {
-              "type": "string"
+              "enum": [
+                "bucket",
+                "serverless_database",
+                "managed_database",
+                "environment_variables",
+                "configuration"
+              ]
             },
             "name": {
+              "type": "string"
+            },
+            "region": {
               "type": "string"
             },
             "external_id": {
               "type": "string"
             },
+            "database": {
+              "type": "string"
+            },
+            "prefix": {
+              "type": "string"
+            },
             "credentials": {
               "enum": [
                 "iam",
-                "secret"
+                "secret",
+                "environment"
               ]
+            },
+            "secret": {
+              "type": "string",
+              "description": "The environment secret id, with credentials environment"
+            },
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
             }
-          }
+          },
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "credentials": {
+                    "const": "environment"
+                  }
+                },
+                "required": [
+                  "credentials"
+                ]
+              },
+              "then": {
+                "required": [
+                  "secret"
+                ]
+              }
+            }
+          ]
         },
         "overwrite": {
           "type": "boolean"
+        },
+        "apply": {
+          "type": "boolean",
+          "description": "Only for an environment_variables target: write the snapshot values as a new secret revision. Without it the runner only reports the key-name diff."
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "uniqueItems": true,
+          "description": "With apply: the keys to restore. A name missing from the snapshot is removed; every other key keeps its current value."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "With apply: the secret revision the compare ran against. The runner refuses with error stale if the secret moved since."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "apply": {
+                "const": true
+              }
+            },
+            "required": [
+              "apply"
+            ]
+          },
+          "then": {
+            "required": [
+              "names",
+              "revision"
+            ]
+          }
+        }
+      ]
     },
     "dump": {
       "type": "object",

@@ -11,10 +11,14 @@
     "item": "01m50050fz9g3ap6az4zajqk2m",
     "paths": [],
     "target": {
+      "id": "01m7r2s3t4v5w6x7y8z9a0b1c2",
       "kind": "serverless_database",
       "name": "privasearch-restore-0112",
+      "region": "fr-par",
       "external_id": "0d9e8f7a-1111-4222-8333-944455556666",
-      "credentials": "iam"
+      "database": "privasearch",
+      "credentials": "environment",
+      "secret": "5a6b7c8d-1111-4222-8333-944455556666"
     },
     "overwrite": false
   }

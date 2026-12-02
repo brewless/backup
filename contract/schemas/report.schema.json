@@ -80,6 +80,7 @@
                 "copy_failed",
                 "deadline",
                 "abandoned",
+                "stale",
                 "internal"
               ]
             },
@@ -341,6 +342,9 @@
                   "version_too_new",
                   "expired_request"
                 ]
+              },
+              "request": {
+                "$ref": "#/definitions/ulid"
               }
             }
           }
@@ -423,6 +427,75 @@
               },
               "error": {
                 "$ref": "#/definitions/error"
+              },
+              "variables": {
+                "type": "object",
+                "required": [
+                  "added",
+                  "removed",
+                  "changed",
+                  "applied"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "added": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "changed": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "applied": {
+                    "type": "boolean"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "checksum": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "applied": {
+                          "const": true
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "revision",
+                        "keys",
+                        "checksum"
+                      ]
+                    }
+                  }
+                ]
               }
             }
           }
