@@ -393,6 +393,8 @@ func (r *Repo) Check(ctx context.Context, subset string, readAll bool) error {
 // Policy is a forget policy.
 type Policy struct {
 	Last, Hourly, Daily, Weekly, Monthly, Yearly int
+	// Within keeps every snapshot newer than this duration ("37d"); empty keeps none for it.
+	Within string
 }
 
 // Args returns the keep flags. --keep-last is never below 3 and pinned
@@ -413,6 +415,9 @@ func (p Policy) Args() []string {
 	add("--keep-weekly", p.Weekly)
 	add("--keep-monthly", p.Monthly)
 	add("--keep-yearly", p.Yearly)
+	if p.Within != "" {
+		a = append(a, "--keep-within", p.Within)
+	}
 	return a
 }
 

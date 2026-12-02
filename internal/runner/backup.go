@@ -350,7 +350,7 @@ func (r *Runner) missingFromRun(ctx context.Context, repo *restic.Repo, items []
 	}
 	var missing []string
 	for _, it := range items {
-		if it.Status != contract.StatusSuccessful {
+		if it.Status != contract.StatusSuccessful || isCarried(it) {
 			continue
 		}
 		parts := have[it.ID]

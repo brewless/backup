@@ -137,6 +137,10 @@ func (r *Runner) pointSnapshots(ctx context.Context, repo *restic.Repo, point, i
 	if err != nil {
 		return nil, err
 	}
+	// What the change feed carried into this point (changefeed.go).
+	if done, cerr := r.completePoint(ctx, repo, point, item, snaps); cerr == nil {
+		snaps = done
+	}
 	if len(snaps) == 0 {
 		return nil, fmt.Errorf("no snapshots of item %s in recovery point %s", item, point)
 	}

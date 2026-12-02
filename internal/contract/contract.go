@@ -73,6 +73,8 @@ type Plan struct {
 	RunnerKeyMirror *KeyMirror `json:"runner_key_mirror,omitempty"`
 	// Consistent is application-consistent mode (BL-403); nil without it.
 	Consistent *Consistent `json:"consistent,omitempty"`
+	// ChangeFeed names the buckets read through the Object Storage log (BL-403); nil without it.
+	ChangeFeed *ChangeFeed `json:"change_feed,omitempty"`
 }
 
 // KeyMirror names the region of the runner key's second copy. The secret
@@ -441,6 +443,8 @@ type ItemResult struct {
 	Error       *Error            `json:"error"`
 	// Consistent is true for a database taken while the application was in maintenance mode (BL-403).
 	Consistent *bool `json:"consistent,omitempty"`
+	// ChangeFeed says how a bucket of the plan's change_feed was taken (BL-403).
+	ChangeFeed *FeedResult `json:"change_feed,omitempty"`
 }
 
 type DestResult struct {
@@ -900,4 +904,40 @@ func validPrefix(p string) bool {
 		}
 	}
 	return true
+}
+
+// ---- change feed (BL-403) ----
+
+// ChangeFeed is plan.json's "change_feed".
+type ChangeFeed struct {
+	// Items are the bucket items read through the change feed.
+	Items []string `json:"items"`
+	// FullWeekday is the day (0 Sunday, in the plan's timezone) every item is taken in full.
+	FullWeekday int `json:"full_weekday"`
+}
+
+// Has reports whether an item is read through the change feed.
+func (c *ChangeFeed) Has(item string) bool {
+	if c == nil {
+		return false
+	}
+	for _, id := range c.Items {
+		if id == item {
+			return true
+		}
+	}
+	return false
+}
+
+// FeedResult is an item result's "change_feed".
+type FeedResult struct {
+	// Mode is "full" (the whole bucket was read) or "feed" (only what the log names).
+	Mode string `json:"mode"`
+	// Reason says why a run read in full: reconcile, first, log_window, log_unreadable, unknown_key, off.
+	Reason string `json:"reason,omitempty"`
+	// Carried is true when nothing changed and the previous snapshot stands for this point.
+	Carried bool `json:"carried"`
+	// ShardsCarried counts the shards of a sharded bucket that nothing changed in.
+	ShardsCarried int `json:"shards_carried"`
+	Changes       int `json:"changes"`
 }

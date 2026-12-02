@@ -227,7 +227,7 @@ func (r *Runner) forget(ctx context.Context, repo *restic.Repo, pol contract.Ret
 	total := 0
 	var errs []error
 	for _, k := range sortedKeys(groups) {
-		n, err := repo.Forget(ctx, groups[k], policy)
+		n, err := repo.Forget(ctx, groups[k], r.feedPolicy(groups[k], policy))
 		total += n
 		if err != nil {
 			errs = append(errs, err)

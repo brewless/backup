@@ -370,6 +370,12 @@ func (r *Runner) backupBucket(ctx context.Context, repo *restic.Repo, primary st
 	src := r.SourceS3(it.Region)
 	excl := bucket.ParseExclusions(it.Exclude)
 	sharded := it.Shard == "prefix"
+	// The change feed (changefeed.go): a bucket nothing changed in is carried; in a sharded one only changed shards are read.
+	feed := r.feedFor(ctx, repo, it)
+	if !sharded && feed.result != nil && !feed.full() && len(feed.changed) == 0 {
+		return r.carried(it, primary, feed)
+	}
+	res.ChangeFeed = feed.result
 
 	// 1. The manifest, incremental against the previous one.
 	prev := map[string]bucket.Line{}
@@ -439,7 +445,19 @@ func (r *Runner) backupBucket(ctx context.Context, repo *restic.Repo, primary st
 			return fail(contract.ErrSourceUnreachable, fmt.Errorf("listing prefixes: %w", err))
 		}
 		shards := bucket.Shards(prefixes, excl)
+		var carryTags []string
 		for _, sh := range shards {
+			if !feed.read(sh) {
+				carryTags = append(carryTags, carryTagOf(sh))
+			}
+		}
+		if feed.result != nil {
+			feed.result.ShardsCarried = len(carryTags)
+		}
+		for _, sh := range shards {
+			if !feed.read(sh) {
+				continue
+			}
 			if r.PastDeadline() {
 				return fail(contract.ErrDeadline, errors.New("deadline reached between shards"))
 			}
@@ -453,7 +471,11 @@ func (r *Runner) backupBucket(ctx context.Context, repo *restic.Repo, primary st
 			} else {
 				paths = []string{filepath.Join(rel, strings.TrimSuffix(sh, "/"))}
 			}
-			sum, err := repo.BackupPaths(ctx, dir, paths, r.tags(it.ID, "bucket", bucket.ShardTag(sh)), excludes)
+			tags := r.tags(it.ID, "bucket", bucket.ShardTag(sh))
+			if sh == bucket.RootShard {
+				tags = append(tags, carryTags...)
+			}
+			sum, err := repo.BackupPaths(ctx, dir, paths, tags, excludes)
 			if err != nil {
 				return fail(bucketErr(err), fmt.Errorf("shard %s: %w", sh, err))
 			}

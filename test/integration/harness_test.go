@@ -171,11 +171,25 @@ type fakeAPI struct {
 	backups  map[string][]map[string]any
 	exportOK bool
 	files    map[string][]byte // download path → content
+	logs     []string          // Object Storage log lines Cockpit's Loki answers with (change feed)
 }
 
 func newAPI(t *testing.T) *fakeAPI {
 	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, exportOK: true}
 	mux := http.NewServeMux()
+	// Cockpit: the logs data source and its Loki, for the change feed (BL-403).
+	mux.HandleFunc("/cockpit/v1/regions/{region}/data-sources", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"data_sources": []map[string]string{{"type": "logs", "url": a.URL + "/loki/" + r.PathValue("region")}}})
+	})
+	mux.HandleFunc("/loki/{region}/loki/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		values := [][2]string{}
+		for i, l := range a.logs {
+			values = append(values, [2]string{fmt.Sprint(time.Now().Add(-time.Minute).UnixNano() + int64(i)), l})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{map[string]any{"stream": map[string]string{}, "values": values}}}})
+	})
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
