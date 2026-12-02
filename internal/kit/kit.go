@@ -102,6 +102,10 @@ func Build(in Input) *contract.Recovery {
 		} else if kind == "database" {
 			kind = contract.KindDatabase
 		}
+		// One database of an item with databases "all" (BL-398): its own name, as in db/<item>/<database>.sql.
+		if db, ok := s.Tag("db"); ok {
+			name += "/" + db
+		}
 		pt.Snapshots = append(pt.Snapshots, contract.RecoverySnapshot{Item: itemID, Kind: kind, Name: name, ID: s.ID, Part: part, Shard: shard})
 	}
 	for _, pt := range byRun {

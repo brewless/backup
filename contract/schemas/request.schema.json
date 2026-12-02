@@ -167,6 +167,11 @@
         },
         "repository": {
           "$ref": "#/definitions/foreign_repository"
+        },
+        "database": {
+          "type": "string",
+          "minLength": 1,
+          "description": "For an item with databases all: the logical database to restore (its snapshots carry the tag db:<database>). Absent for any other item."
         }
       },
       "allOf": [
@@ -210,6 +215,11 @@
         },
         "repository": {
           "$ref": "#/definitions/foreign_repository"
+        },
+        "database": {
+          "type": "string",
+          "minLength": 1,
+          "description": "For an item with databases all: the logical database to dump."
         }
       }
     },

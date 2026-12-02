@@ -153,6 +153,32 @@ func ofKind(snaps []restic.Snapshot, kind string) []restic.Snapshot {
 	return out
 }
 
+// ofDatabase keeps the snapshots of one database of an item with databases
+// "all" (tag db:<database>, BL-398). Such an item needs the database named;
+// any other item has no db: tags and must not name one.
+func ofDatabase(snaps []restic.Snapshot, database string) ([]restic.Snapshot, error) {
+	tagged := false
+	var out []restic.Snapshot
+	for _, s := range snaps {
+		name, ok := s.Tag("db")
+		tagged = tagged || ok
+		if ok && name == database {
+			out = append(out, s)
+		}
+	}
+	switch {
+	case !tagged && database == "":
+		return snaps, nil
+	case !tagged:
+		return nil, fmt.Errorf("the item holds one database; database %q cannot be named", database)
+	case database == "":
+		return nil, errors.New("the item holds every database of an instance; name the database to restore")
+	case len(out) == 0:
+		return nil, fmt.Errorf("the recovery point has no snapshot of database %q", database)
+	}
+	return out, nil
+}
+
 func find(snaps []restic.Snapshot, key, value string) *restic.Snapshot {
 	for i := range snaps {
 		if v, ok := snaps[i].Tag(key); ok && v == value {
@@ -183,6 +209,9 @@ func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.Re
 	snaps, err := r.pointSnapshots(ctx, repo, rq.Point, rq.Item)
 	if err != nil {
 		return fail(classifyDest(err, contract.ErrPlan), err)
+	}
+	if snaps, err = ofDatabase(snaps, rq.Database); err != nil {
+		return fail(contract.ErrPlan, err)
 	}
 	r.SetItem("restore " + rq.Target.Name)
 	// The target kind says what happens; the snapshot has to fit it.
@@ -806,6 +835,9 @@ func (r *Runner) dump(ctx context.Context, req *contract.Request) contract.Resto
 	snaps, err := r.pointSnapshots(ctx, repo, dq.Point, dq.Item)
 	if err != nil {
 		return fail(classifyDest(err, contract.ErrPlan), err)
+	}
+	if snaps, err = ofDatabase(snaps, dq.Database); err != nil {
+		return fail(contract.ErrPlan, err)
 	}
 	p := "/" + strings.TrimPrefix(dq.Path, "/")
 	var snap *restic.Snapshot

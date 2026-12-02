@@ -39,6 +39,21 @@
         "*.tmp"
       ],
       "shard": "none"
+    },
+    {
+      "id": "01m50050fz9g3ap6az4zajqk3n",
+      "kind": "database",
+      "name": "shop-postgres",
+      "region": "fr-par",
+      "external_id": "5e1f2a3b-1111-4222-8333-944455556666",
+      "engine": "postgresql",
+      "method": "native_export",
+      "database": "shop",
+      "credentials": "secret",
+      "databases": "all",
+      "exclude_databases": [
+        "shop_scratch"
+      ]
     }
   ],
   "excluded": [
