@@ -257,7 +257,7 @@ func (r *Runner) dbConn(ctx context.Context, id, kind, region, externalID, crede
 		if err != nil {
 			return c, fmt.Errorf("finding the IAM principal of the runner's key: %w", err)
 		}
-		c.User, c.Password, c.Port = user, r.Env.SecretKey, 5432
+		c.User, c.Password, c.Port, c.SSLMode = user, r.Env.SecretKey, 5432, EnvironmentSSLMode
 		c.Host = r.serverlessHost(ctx, region, externalID)
 		return c, nil
 	case "secret", "":

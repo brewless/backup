@@ -508,6 +508,8 @@ type Request struct {
 	RemoveKey       *RemoveKeyRequest       `json:"remove_key,omitempty"`
 	// Pin is the body of both pin and unpin.
 	Pin *PointRequest `json:"pin,omitempty"`
+	// RestoreTest is the body of a restore-test request (restoretest.go).
+	RestoreTest *RestoreTestRequest `json:"restore_test,omitempty"`
 }
 
 type Target struct {
@@ -636,6 +638,13 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 		ok = r.RecoveryKey != nil
 	case RequestRemoveKey:
 		ok = r.RemoveKey != nil
+	case RequestRestoreTest:
+		ok = r.RestoreTest != nil
+		if ok {
+			if err := checkRestoreTest(r.RestoreTest); err != nil {
+				return &r, fmt.Errorf("request %s: %w", r.ID, err)
+			}
+		}
 	case RequestPin, RequestUnpin:
 		p := r.Pin
 		ok = p != nil

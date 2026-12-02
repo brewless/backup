@@ -35,6 +35,9 @@ const (
 	CheckExtensions = "extensions"
 	CheckSample     = "sample"
 
+	// RestoreTestPrefix starts the name of every temporary database.
+	RestoreTestPrefix = "brewless-restore-test-"
+
 	// RestoreTestMaxSample is the most objects a bucket test reads back.
 	RestoreTestMaxSample = 100
 )
@@ -130,6 +133,9 @@ func checkRestoreTest(t *RestoreTestRequest) error {
 		}
 		if err := checkTarget(d.Target); err != nil {
 			return err
+		}
+		if !strings.HasPrefix(d.Target.Name, RestoreTestPrefix) {
+			return fmt.Errorf("a restore test target is named %s…", RestoreTestPrefix)
 		}
 		if d.Target.ExternalID == "" || d.Target.Database == "" {
 			return errors.New("a restore test target needs external_id and database")
