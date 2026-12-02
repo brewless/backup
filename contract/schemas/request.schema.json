@@ -29,6 +29,7 @@
         "test-destination",
         "recovery-key",
         "remove-key",
+        "rotate-key",
         "pin",
         "unpin",
         "restore-test"
@@ -163,6 +164,9 @@
           "type": "integer",
           "minimum": 1,
           "description": "With apply: the secret revision the compare ran against. The runner refuses with error stale if the secret moved since."
+        },
+        "repository": {
+          "$ref": "#/definitions/foreign_repository"
         }
       },
       "allOf": [
@@ -203,6 +207,9 @@
             "key",
             "expires_at"
           ]
+        },
+        "repository": {
+          "$ref": "#/definitions/foreign_repository"
         }
       }
     },
@@ -250,6 +257,12 @@
           }
         }
       }
+    },
+    "rotate_key": {
+      "type": "object",
+      "description": "No fields yet: the runner rotates the runner key it was started with, on every destination of the plan.",
+      "additionalProperties": false,
+      "properties": {}
     },
     "pin": {
       "type": "object",
@@ -411,6 +424,77 @@
     "time": {
       "type": "string",
       "format": "date-time"
+    },
+    "foreign_repository": {
+      "description": "v2 (BL-401). A repository of another environment that this request reads instead of a destination of its own plan: the rebuild of an environment in another region reads the old environment's repository, with the copy of its runner key in Secret Manager of another region (contract, \"Build context and disaster recovery\").",
+      "type": "object",
+      "required": [
+        "destination",
+        "key"
+      ],
+      "properties": {
+        "destination": {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "region",
+            "endpoint",
+            "bucket",
+            "prefix",
+            "path_style"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/ulid"
+            },
+            "role": {
+              "enum": [
+                "primary",
+                "secondary"
+              ]
+            },
+            "kind": {
+              "const": "scaleway"
+            },
+            "region": {
+              "type": "string"
+            },
+            "endpoint": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://"
+            },
+            "bucket": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 63
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "path_style": {
+              "type": "boolean"
+            }
+          }
+        },
+        "key": {
+          "type": "object",
+          "required": [
+            "region",
+            "secret"
+          ],
+          "properties": {
+            "region": {
+              "type": "string"
+            },
+            "secret": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
     }
   },
   "allOf": [
@@ -481,6 +565,20 @@
       "then": {
         "required": [
           "remove_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "rotate-key"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rotate_key"
         ]
       }
     },

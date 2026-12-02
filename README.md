@@ -8,6 +8,40 @@ Backups of an application's databases, buckets and configuration into buckets **
 - Image: `ghcr.io/brewless/brewless-backup:<semver>`, signed with cosign (keyless), with an SBOM and SLSA provenance. Binaries for Linux and macOS (amd64, arm64) are on the [releases](https://github.com/brewless/backup/releases) page.
 - The interface between this runner and the Brewless control plane is the **contract** in [`contract/`](contract/). This repository holds a copy; the source of truth lives in `brewless/app` (see [contract/README.md](contract/README.md)).
 
+## Status
+
+Pre-1.0. The runner is the engine behind backups by Brewless, which are in their pilot on Brewless's own environments before general availability. Releases follow semantic versioning. Every runner release reads every older repository layout (`layout` in `recovery.json`, now 1), and CI keeps a fixture repository of each layout to prove it.
+
+| Version | What changed |
+| --- | --- |
+| 0.2.0 | Separate delete rights: `forget`, pins and key removal moved to `maintain` as the prune identity; a takeover of a dead run removes every restic lock |
+| 0.1.0 | First release: backups, restores, the Recovery Kit and `recover` |
+
+The Brewless control plane pins the image by digest (`backup.image_digest` in `config/brewless.php` of `brewless/app`) and mirrors it into the customer's own registry, so a new release reaches a customer only when Brewless moves that pin.
+
+## Verifying a release
+
+Every release is built by [the release workflow](.github/workflows/release.yml) from its tag, signed keyless with [cosign](https://docs.sigstore.dev) through GitHub's OIDC, with an SBOM and SLSA provenance. Nothing is signed with a key we hold.
+
+The binaries: download `SHA256SUMS` and `SHA256SUMS.sigstore.json` next to them, then
+
+```sh
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/brewless/backup/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The image:
+
+```sh
+cosign verify ghcr.io/brewless/brewless-backup:<version> \
+  --certificate-identity-regexp '^https://github.com/brewless/backup/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The builds are reproducible: `scripts/build.sh dist <version> <commit>` on the tagged commit gives the same binaries.
+
 ## What it does
 
 | Command | What happens |
@@ -64,17 +98,33 @@ Nothing secret goes into an argument, a file on disk or a report. restic, rclone
 
 ## Recovering without Brewless
 
-Every destination holds `RECOVERY.md` and `recovery.json` at its root. With those, an access key for the bucket and your **recovery key**:
+Every destination holds `RECOVERY.md` and `recovery.json` at its root; the Brewless console and `brewless backup:kit <environment>` download the same two files as the Recovery Kit. Neither holds a key. With them, an access key that can read the bucket and your **recovery key**:
 
 ```sh
-export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…     # asked when unset
+export RESTIC_PASSWORD_FILE=./recovery-key.txt          # or RESTIC_PASSWORD; asked when unset
+
+# the recovery points
 brewless-backup recover --kit recovery.json snapshots
-brewless-backup recover --kit recovery.json database app-db --output app-db.sql
+
+# a database into a new PostgreSQL database (extensions from meta.json first), or to a file
+brewless-backup recover --kit recovery.json database app-db --psql "postgresql://app@host:5432/app"
+brewless-backup recover --kit recovery.json database app-db --point run:<id> --output app-db.sql
+
+# a bucket into a new bucket, with its metadata from the manifest (TO_AWS_* for another key), or as files
 brewless-backup recover --kit recovery.json bucket app-files --to s3://new-bucket/ --to-endpoint https://s3.nl-ams.scw.cloud --to-region nl-ams
+brewless-backup recover --kit recovery.json bucket app-files --target-dir ./files
+
+# brewless.yml, the release, DNS and CDN records (and the dotenv when the backup included it)
 brewless-backup recover --kit recovery.json config --target-dir ./config
+
+# read 5% of the repository to see it is whole
+brewless-backup recover --kit recovery.json check
 ```
 
-`RECOVERY.md` gives the same steps with plain `restic` and `rclone`. Repository layout and versions are in [docs/layout.md](docs/layout.md).
+`--destination <ULID>` picks another repository of the kit than the primary, for example a copy at another provider. `RECOVERY.md` gives the same steps with plain `restic` and `rclone`, filled in for that environment. Repository layout and versions are in [docs/layout.md](docs/layout.md).
+
+The full walkthrough, with what the kit holds and how to read a locked bucket as of a moment, is in the Brewless documentation: [Recovering without Brewless](https://docs.brewless.eu/backups/recovery-kit). How backups by Brewless work around this runner: [docs.brewless.eu/backups](https://docs.brewless.eu/backups/how-it-works).
 
 ## Development
 

@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "id": "01mbdr0r3b01d0000000000000",
+  "environment": "01mbdr0e1v0000000000000000",
+  "kind": "dump",
+  "written_at": "2026-12-02T16:00:00Z",
+  "expires_at": "2026-12-02T17:00:00Z",
+  "dump": {
+    "point": "run:59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "destination": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+    "item": "01m4zwek75be66z5a1xnm9v2e1",
+    "path": "build/40f13e10683f.tar",
+    "repository": {
+      "destination": {
+        "id": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+        "role": "primary",
+        "kind": "scaleway",
+        "region": "nl-ams",
+        "endpoint": "https://s3.nl-ams.scw.cloud",
+        "bucket": "brewless-backups-1f116b86341d-a1xnm9v2e1",
+        "prefix": "repo",
+        "path_style": false
+      },
+      "key": {
+        "region": "nl-ams",
+        "secret": "6f1c2a3b-0000-4000-8000-00000000a001"
+      }
+    },
+    "upload": {
+      "bucket": "brewless-source-1f116b86341d-nl-ams",
+      "key": "source/privasearch/40f13e10683f.tar",
+      "region": "nl-ams",
+      "expires_at": "2026-12-02T17:00:00Z"
+    }
+  }
+}

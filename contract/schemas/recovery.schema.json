@@ -155,7 +155,8 @@
                 "part": {
                   "enum": [
                     "data",
-                    "meta"
+                    "meta",
+                    "build"
                   ]
                 }
               }
@@ -197,6 +198,42 @@
       "properties": {
         "secrets_included": {
           "type": "boolean"
+        },
+        "build_context": {
+          "description": "v2 (BL-401). The build context of the newest point: the source archive of its release, a snapshot of its own.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "git_sha",
+                "path",
+                "tags"
+              ],
+              "properties": {
+                "git_sha": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{7,40}$"
+                },
+                "path": {
+                  "type": "string",
+                  "pattern": "^build/[0-9a-f]{7,40}\\.tar$"
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          ]
         }
       }
     },
