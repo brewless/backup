@@ -56,7 +56,7 @@ const (
 const maxCheckTables = 10
 
 // sampleRand picks the objects of a sample; tests replace it.
-var sampleRand = func() *rand.Rand { return rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())) }
+var sampleRand = func() *rand.Rand { return rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())) } //nolint:gosec // picks which objects to compare; it protects nothing
 
 func (r *Runner) restoreTest(ctx context.Context, req *contract.Request) contract.RestoreTested {
 	rt := req.RestoreTest
