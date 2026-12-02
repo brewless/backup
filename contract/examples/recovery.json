@@ -53,6 +53,13 @@
           "name": "privasearch-production",
           "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
           "part": "meta"
+        },
+        {
+          "item": "01m4zwek75be66z5a1xnm9v2e1",
+          "kind": "build",
+          "name": "build",
+          "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "part": "build"
         }
       ]
     }
@@ -80,7 +87,21 @@
   ],
   "configuration": {
     "manifest_hash": "sha256:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
-    "secrets_included": true
+    "secrets_included": true,
+    "build_context": {
+      "git_sha": "40f13e10683f",
+      "path": "build/40f13e10683f.tar",
+      "tags": [
+        "bb",
+        "env:01m4zwek75be66z5a1xnm9v2e1",
+        "run:59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+        "item:01m4zwek75be66z5a1xnm9v2e1",
+        "kind:build",
+        "part:build",
+        "git:40f13e10683f"
+      ],
+      "bytes": 73400320
+    }
   },
   "not_included": [
     {

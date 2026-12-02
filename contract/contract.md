@@ -334,6 +334,35 @@ These rules are part of the contract, because breaking them loses data:
 4. Under Object Lock, `forget` and `prune` delete objects that then stay as noncurrent versions until the lock period ends; the space is freed only after that. The runner never asks for a governance bypass.
 5. A secondary is only filled from a primary snapshot that passed `check`.
 
+## Build context and disaster recovery
+
+v2 (BL-401), behind `brewless.backup.disaster_recovery.enabled` in the control plane (off by default). A recovery point that is meant to rebuild an environment in another region needs the code of the release as well as its data: the image lives in a registry in the region that is gone, and the Git provider may be unreachable at the moment it matters. So the runner keeps the source of the live release as a snapshot of its own, the **build context**.
+
+**Where the source waits.** Every deploy from the command line uploads its commit to the source bucket of the environment's project and region (`SourceStore`): bucket `brewless-source-<project12>-<region>`, key `source/<app slug>/<commit>.tar`, an uncompressed tar, without a lifecycle rule. The runner's IAM application already has `ObjectStorageObjectsRead` in the whole project, so it needs no new permission to read it. A release with `repository` set (the deploy button, a public repository) has no archive there: its source is that repository, and the plan says `build_context: null`.
+
+**In `plan.json`.** With the flag on, the control plane adds `build_context` for the environment's active release when its archive is in the source bucket:
+
+```json
+"build_context": {"release": "01m4zx0r3e1ea5e0000000000a", "git_sha": "40f13e10683f", "region": "fr-par",
+                  "bucket": "brewless-source-1f116b86341d-fr-par", "key": "source/privasearch/40f13e10683f.tar"}
+```
+
+Absent or `null`: the runner takes no build context. A runner that does not know the field ignores it (see "Versions").
+
+**In the repository.** After the configuration snapshot, the runner streams the archive from the source bucket (`region`, `bucket`, `key`) into restic with `--stdin-filename build/<git_sha>.tar`, never through the local disk:
+
+| Snapshot | Path inside the snapshot | Tags |
+| --- | --- | --- |
+| The build context | `build/<git_sha>.tar` (the archive as it was uploaded; restic compresses and deduplicates it against the previous release's) | `bb`, `env:<ULID>`, `run:<run_id>`, `item:<environment ULID>`, `kind:build`, `part:build`, `git:<git_sha>` |
+
+The `item:` tag is the environment's ULID, as for the configuration, never the release's: `forget` groups by item and part (see "Inside a repository"), and a tag per release would make every release a group of its own that is never forgotten. A run that checks a snapshot against the plan expects part `""` for the configuration and part `build` for the build context, both under the environment's ULID.
+
+**In the report.** The build context is an item result of its own in `run.finished.data.items`, kind `build`, name `build`, id the environment's ULID (not a `BackupItem`; the control plane keeps it with the run's items and marks no item). When the archive cannot be read the item fails with `source_unreachable` and the run is `partial`; the data items are not affected.
+
+**In the Recovery Kit.** `recovery.json` lists the build context of each point among its snapshots (part `build`), and `configuration.build_context` describes the newest one: `{"git_sha","path","tags","bytes"}`. `RECOVERY.md` has a step "Build from the stored source": restore `build/<git_sha>.tar` with `restic dump`, unpack it and build the image from it, without the Git provider.
+
+**Rebuilding.** `brewless dr:plan <env> --region=<region>` (changes nothing) and `dr:run` (operation `dr.rebuild`) read the newest recovery point per destination and use the build context when the Git provider cannot give the commit. They are control plane features on top of this contract; the runner's part is the restores it already does, with targets in the new region.
+
 ## Watching from the control plane
 
 The hourly scheduler (:05) compares per environment the expected runs (from the plan's schedule) with what it heard: the webhook reports, `status.json` (read directly from the state bucket with Brewless's connection key, which may read the state bucket but not the repository), and `ListJobRuns`. No success within the schedule plus a grace of 3 hours means `overdue`, and a mail. Brewless never asks the application anything for this.
