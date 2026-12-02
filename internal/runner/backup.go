@@ -31,12 +31,12 @@ func (r *Runner) ensureRunnerKey(ctx context.Context) error {
 	if r.Env.RepositoryPassword != "" {
 		return nil
 	}
-	secret, err := r.API.FindSecret(ctx, r.Env.Region, r.Env.ProjectID, r.RunnerKeySecret())
+	secretID, err := r.runnerKeySecretID(ctx)
 	if err != nil {
-		return fmt.Errorf("finding secret %s: %w", r.RunnerKeySecret(), err)
+		return err
 	}
 	// Another run may have made it already (and died before using it).
-	if data, err := r.API.AccessSecret(ctx, r.Env.Region, secret.ID, "latest"); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
+	if data, err := r.API.AccessSecret(ctx, r.Env.Region, secretID, "latest"); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
 		r.Env.RepositoryPassword = strings.TrimSpace(string(data))
 		scrub.Default.Add(r.Env.RepositoryPassword)
 		r.log().Info("runner key found in Secret Manager")
@@ -44,12 +44,28 @@ func (r *Runner) ensureRunnerKey(ctx context.Context) error {
 	}
 	key := ids.RunnerKey()
 	scrub.Default.Add(key)
-	if _, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secret.ID, []byte(key)); err != nil {
+	if _, err := r.API.CreateSecretVersion(ctx, r.Env.Region, secretID, []byte(key)); err != nil {
 		return fmt.Errorf("storing the runner key: %w", err)
 	}
 	r.Env.RepositoryPassword = key
 	r.log().Info("runner key made and stored in Secret Manager", "secret", r.RunnerKeySecret())
 	return nil
+}
+
+// runnerKeySecretID is the id of the runner key secret: the one the
+// control plane gives in BB_RUNNER_KEY_SECRET_ID. Only without it (a
+// control plane from before BL-441, or a development run) the runner looks
+// the secret up by name, which the runner's Secret Manager condition
+// refuses at Scaleway (contract "Variables").
+func (r *Runner) runnerKeySecretID(ctx context.Context) (string, error) {
+	if r.Env.RunnerKeySecretID != "" {
+		return r.Env.RunnerKeySecretID, nil
+	}
+	secret, err := r.API.FindSecret(ctx, r.Env.Region, r.Env.ProjectID, r.RunnerKeySecret())
+	if err != nil {
+		return "", fmt.Errorf("finding secret %s: %w", r.RunnerKeySecret(), err)
+	}
+	return secret.ID, nil
 }
 
 // ensureRepo opens a destination's repository, initialising it when it
