@@ -86,5 +86,15 @@
     "run_seconds": 79200,
     "check_subset_percent": 1,
     "full_check_day": 1
+  },
+  "build_context": {
+    "release": "01m4zx0r3e1ea5e0000000000a",
+    "git_sha": "40f13e10683f",
+    "region": "fr-par",
+    "bucket": "brewless-source-1f116b86341d-fr-par",
+    "key": "source/privasearch/40f13e10683f.tar"
+  },
+  "runner_key_mirror": {
+    "region": "nl-ams"
   }
 }

@@ -181,7 +181,12 @@ func newAPI(t *testing.T) *fakeAPI {
 		defer a.mu.Unlock()
 		name := r.URL.Query().Get("name")
 		var list []map[string]string
-		if id, ok := a.names[name]; ok {
+		// A secret made for one region (secretIn) is found only there; one made by secret() in every region.
+		id, ok := a.names[r.PathValue("region")+"|"+name]
+		if !ok {
+			id, ok = a.names[name]
+		}
+		if ok {
 			list = append(list, map[string]string{"id": id, "name": name})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"secrets": list})
@@ -269,6 +274,25 @@ func (a *fakeAPI) secret(name string, data []byte) string {
 		a.secrets[id] = [][]byte{data}
 	}
 	return id
+}
+
+// secretIn makes a secret that FindSecret finds in one region only.
+func (a *fakeAPI) secretIn(region, name string, data []byte) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := "0000" + randHex(14)
+	a.names[region+"|"+name] = id
+	if data != nil {
+		a.secrets[id] = [][]byte{data}
+	}
+	return id
+}
+
+// versions counts the versions of a secret.
+func (a *fakeAPI) versions(id string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.secrets[id])
 }
 
 func (a *fakeAPI) latest(id string) []byte {
@@ -474,7 +498,8 @@ func (e *env) request(kind string, body map[string]any) string {
 		req[k] = v
 	}
 	b, _ := json.Marshal(req)
-	if err := schematest.Validate("request", b); err != nil {
+	// MinIO speaks plain http; the schema asks https of an endpoint.
+	if err := schematest.Validate("request", []byte(strings.ReplaceAll(string(b), `"http://`, `"https://`))); err != nil {
 		e.t.Fatalf("test request invalid: %v\n%s", err, b)
 	}
 	admin(e.t).Put(context.Background(), e.state, e.id+"/requests/"+id+".json", b, nil)

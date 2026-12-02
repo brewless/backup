@@ -116,7 +116,8 @@
             "serverless_database",
             "database",
             "bucket",
-            "config"
+            "config",
+            "build"
           ]
         },
         "name": {

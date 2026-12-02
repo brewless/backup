@@ -37,6 +37,7 @@ From the research in BL-388 §4.2 and §10. Phase 0 did not measure these (ADR 0
 | IAM application, restore | `brewless-backup-restore-<project12>-<env10>` | Same |
 | IAM application, prune | `brewless-backup-prune-<project12>-<env10>` | Same |
 | Runner key (restic password) | Secret `brewless-backup-<app>-<env>` under the path `/brewless-backup-key/<app>-<env>/`, made by the control plane with one blank version (Scaleway cannot mount a secret without a version); the runner's first `backup` run stores the key | The environment's project, Secret Manager |
+| Runner key, second copy (v2, BL-401) | Secret `brewless-backup-<app>-<env>` under the same path `/brewless-backup-key/<app>-<env>/`, made by the control plane with one blank version; every `backup` run writes the key there when the copy is blank or another key | The environment's project, Secret Manager of the primary repository's region (fr-par → nl-ams; nl-ams, pl-waw, it-mil → fr-par), only with `runner_key_mirror` in the plan |
 | Prune application key | Secrets `brewless-backup-<app>-<env>-prune-access-key` and `-prune-secret-key`, under the path `/brewless-backup-prune/<app>-<env>/` | Same. A path outside `/brewless-backup/`, so neither the runner's nor the restore's Secret Manager condition reaches it; mounted only in the `…-maintain` job |
 | Webhook secret | Secret `brewless-backup-<app>-<env>-webhook` | Same |
 | Credentials of a secondary destination | Secret `brewless-backup-dest-<destination ULID>` | Same; the control plane only holds the reference |
@@ -307,6 +308,7 @@ A database the restore makes inside a Managed Database instance grants privilege
 ## Keys
 
 - **The runner key** is the restic password of every repository of the environment (each destination is its own repository with its own master key; the same password opens a key file in each). The first `backup` run makes it (32 random bytes, base64) when `/secrets/repository` is absent or blank (shorter than 32 characters after trimming), and stores it with `CreateSecretVersion` in `brewless-backup-<app>-<env>`, which the control plane made with one blank version, because Scaleway cannot mount a secret without one (see the IAM table for who can access it). The runner writes it before it initialises any repository, so a run that dies in between leaves a key without a repository, never the reverse.
+- **The runner key's second copy** (v2, BL-401). Secret Manager is regional: a runner key kept only in the environment's region is lost with that region, and every repository with it. With `runner_key_mirror` in the plan, `backup` also writes the key to the secret of the same name and path in the mirror region (the primary repository's), after it has the key and only when the copy there is blank or another key. A failure to write it is logged and the backup goes on; the next run tries again. The runner never makes that secret and never deletes a version. Its condition on `resource.name` names a path, not a region, so the runner's rule already reaches the copy.
 - **The recovery key** is a second restic key file in every repository, with a password the runner makes and that only the customer keeps. The handover:
   1. The browser makes an RSA-OAEP key pair (3072 bits, SHA-256) with WebCrypto, keeps the private key as a non-extractable `CryptoKey` in memory, and sends the public key (SPKI, base64) to the control plane.
   2. The control plane writes a `recovery-key` request with that public key (`"recovery_key": {"public_key": "...", "replaces": ["<key id>"]}`), valid 30 minutes, and starts `run`.
@@ -326,6 +328,45 @@ These rules are part of the contract, because breaking them loses data:
 3. `prune` only runs in `maintain`, on its weekly day, never in a run that had a failure, and per destination with that destination's policy.
 4. Under Object Lock, `forget` and `prune` delete objects that then stay as noncurrent versions until the lock period ends; the space is freed only after that. The runner never asks for a governance bypass.
 5. A secondary is only filled from a primary snapshot that passed `check`.
+
+## Build context and disaster recovery
+
+v2 (BL-401), behind `brewless.backup.disaster_recovery.enabled` in the control plane (off by default). A recovery point that is meant to rebuild an environment in another region needs the code of the release as well as its data: the image lives in a registry in the region that is gone, and the Git provider may be unreachable at the moment it matters. So the runner keeps the source of the live release as a snapshot of its own, the **build context**.
+
+**Where the source waits.** Every deploy from the command line uploads its commit to the source bucket of the environment's project and region (`SourceStore`): bucket `brewless-source-<project12>-<region>`, key `source/<app slug>/<commit>.tar`, an uncompressed tar, without a lifecycle rule. The runner's IAM application already has `ObjectStorageObjectsRead` in the whole project, so it needs no new permission to read it. A release with `repository` set (the deploy button, a public repository) has no archive there: its source is that repository, and the plan says `build_context: null`.
+
+**In `plan.json`.** With the flag on, the control plane adds `build_context` for the environment's active release when its archive is in the source bucket:
+
+```json
+"build_context": {"release": "01m4zx0r3e1ea5e0000000000a", "git_sha": "40f13e10683f", "region": "fr-par",
+                  "bucket": "brewless-source-1f116b86341d-fr-par", "key": "source/privasearch/40f13e10683f.tar"}
+```
+
+Absent or `null`: the runner takes no build context. A runner that does not know the field ignores it (see "Versions").
+
+**In the repository.** After the configuration snapshot, the runner streams the archive from the source bucket (`region`, `bucket`, `key`) into restic with `--stdin-filename build/<git_sha>.tar`, never through the local disk:
+
+| Snapshot | Path inside the snapshot | Tags |
+| --- | --- | --- |
+| The build context | `build/<git_sha>.tar` (the archive as it was uploaded; restic compresses and deduplicates it against the previous release's) | `bb`, `env:<ULID>`, `run:<run_id>`, `item:<environment ULID>`, `kind:build`, `part:build`, `git:<git_sha>` |
+
+The `item:` tag is the environment's ULID, as for the configuration, never the release's: `forget` groups by item and part (see "Inside a repository"), and a tag per release would make every release a group of its own that is never forgotten. A run that checks a snapshot against the plan expects part `""` for the configuration and part `build` for the build context, both under the environment's ULID.
+
+**In the report.** The build context is an item result of its own in `run.finished.data.items`, kind `build`, name `build`, id the environment's ULID (not a `BackupItem`; the control plane keeps it with the run's items and marks no item). When the archive cannot be read the item fails with `source_unreachable` and the run is `partial`; the data items are not affected.
+
+**In the Recovery Kit.** `recovery.json` lists the build context of each point among its snapshots (part `build`), and `configuration.build_context` describes the newest one: `{"git_sha","path","tags","bytes"}`. `RECOVERY.md` has a step "Build from the stored source": restore `build/<git_sha>.tar` with `restic dump`, unpack it and build the image from it, without the Git provider.
+
+**Rebuilding.** `brewless dr:plan <env> --region=<region>` changes nothing. `dr:run` (operation `dr.rebuild`) makes a **new environment** in the target region next to the old one (`<env>-<region>`, for example `production-nl-ams`); the old environment stays as it is until the switch of DNS and CDN, which waits for an approval of its own. Not switching is the way back. The region of the old environment may be gone, its jobs and its Secret Manager with it, so the new environment gets backup jobs of its own in the target region, and its requests name the old environment's repository instead of a destination of their own plan:
+
+```json
+"repository": {"destination": {"id": "01m9aaa...", "role": "primary", "kind": "scaleway", "region": "nl-ams", "endpoint": "https://s3.nl-ams.scw.cloud",
+                               "bucket": "brewless-backups-1f116b86341d-a1xnm9v2e1", "prefix": "repo", "path_style": false},
+               "key": {"region": "nl-ams", "secret": "<id of the second copy of the old runner key>"}}
+```
+
+- `restore.repository` and `dump.repository` (schema `request.schema.json`, `foreign_repository`): a Scaleway destination only. The runner reads the key from that secret through the API (`AccessSecret` in `key.region`), adds it to the scrubber, and opens the destination with its own IAM key. A key it cannot read, or a blank one, fails the request with `secret_missing` and reads nothing. Snapshots are found by `run:` and `item:` as for every restore; the `env:` tag is the old environment's.
+- The new environment's restore application gets, for the rebuild only, `SecretManagerSecretAccess` with `resource.name == "/brewless-backup-key/<app>-<old env>/brewless-backup-<app>-<old env>"`, and read on the old repository bucket through that bucket's policy (allow-only, so the control plane adds the new application next to the old ones). Both are taken away when the rebuild ends.
+- The control plane restores the databases and buckets into new resources in the target region (`database_new` and `bucket` honour the requested region; outside fr-par a Serverless SQL Database becomes a Managed PostgreSQL instance DB-DEV-S), the build context with a `dump` of `build/<git_sha>.tar` to `source/<app slug>/<git_sha>.tar` in the source bucket of the target region (an upload key without `.zst` is written as it is, so the build reads it as any uploaded source) when it is not there yet, and then deploys `git_sha` to the new environment.
 
 ## Watching from the control plane
 

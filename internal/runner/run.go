@@ -138,6 +138,17 @@ func (r *Runner) pointSnapshots(ctx context.Context, repo *restic.Repo, point, i
 	return snaps, nil
 }
 
+// ofKind keeps the snapshots with tag kind:<kind>.
+func ofKind(snaps []restic.Snapshot, kind string) []restic.Snapshot {
+	var out []restic.Snapshot
+	for _, s := range snaps {
+		if k, _ := s.Tag("kind"); k == kind {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func find(snaps []restic.Snapshot, key, value string) *restic.Snapshot {
 	for i := range snaps {
 		if v, ok := snaps[i].Tag(key); ok && v == value {
@@ -155,19 +166,20 @@ func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.Re
 		r.log().Error("restore failed", "error", out.Error.Message)
 		return out
 	}
-	d, ok := r.Plan.Destination(rq.Destination)
-	if !ok {
-		return fail(contract.ErrPlan, fmt.Errorf("destination %s is not in the plan", rq.Destination))
-	}
-	repo, err := r.Repo(d, r.Env.RepositoryPassword)
+	_, repo, err := r.repoFor(ctx, rq.Destination, rq.Repository)
 	if err != nil {
-		return fail(contract.ErrConfig, err)
+		code := contract.ErrPlan
+		if errors.Is(err, errForeignKey) {
+			code = contract.ErrSecretMissing
+		} else if repo == nil && rq.Repository == nil && r.hasDestination(rq.Destination) {
+			code = contract.ErrConfig
+		}
+		return fail(code, err)
 	}
 	snaps, err := r.pointSnapshots(ctx, repo, rq.Point, rq.Item)
 	if err != nil {
 		return fail(classifyDest(err, contract.ErrPlan), err)
 	}
-	kind, _ := snaps[0].Tag("kind")
 	r.SetItem("restore " + rq.Target.Name)
 	// The target kind says what happens; the snapshot has to fit it.
 	want := map[string]string{
@@ -176,6 +188,12 @@ func (r *Runner) restore(ctx context.Context, req *contract.Request) contract.Re
 		contract.TargetManagedDatabase:      contract.KindDatabase,
 		contract.TargetEnvironmentVariables: contract.KindConfig,
 	}[rq.Target.Kind]
+	// The environment's ULID is the item of the configuration and of the
+	// build context alike (BL-401): keep the snapshots of the wanted kind.
+	if fit := ofKind(snaps, want); len(fit) > 0 {
+		snaps = fit
+	}
+	kind, _ := snaps[0].Tag("kind")
 	if rq.Target.Kind == contract.TargetConfiguration {
 		return fail(contract.ErrPlan, errors.New("a configuration restore is a dump of config/env-snapshot.json, applied by the control plane"))
 	}
@@ -727,13 +745,15 @@ func (r *Runner) dump(ctx context.Context, req *contract.Request) contract.Resto
 		r.log().Error("dump failed", "error", out.Error.Message)
 		return out
 	}
-	d, ok := r.Plan.Destination(dq.Destination)
-	if !ok {
-		return fail(contract.ErrPlan, fmt.Errorf("destination %s is not in the plan", dq.Destination))
-	}
-	repo, err := r.Repo(d, r.Env.RepositoryPassword)
+	_, repo, err := r.repoFor(ctx, dq.Destination, dq.Repository)
 	if err != nil {
-		return fail(contract.ErrConfig, err)
+		code := contract.ErrPlan
+		if errors.Is(err, errForeignKey) {
+			code = contract.ErrSecretMissing
+		} else if repo == nil && dq.Repository == nil && r.hasDestination(dq.Destination) {
+			code = contract.ErrConfig
+		}
+		return fail(code, err)
 	}
 	snaps, err := r.pointSnapshots(ctx, repo, dq.Point, dq.Item)
 	if err != nil {

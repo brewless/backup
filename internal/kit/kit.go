@@ -44,6 +44,7 @@ type Input struct {
 	Tools        map[string]string
 	Now          time.Time
 	Previous     *contract.Recovery // the last kit, for database facts of items not in this run
+	BuildBytes   int64              // the size of this run's build context, 0 when unknown
 }
 
 // DBMeta is what the kit keeps of a database's meta.json.
@@ -162,7 +163,33 @@ func Build(in Input) *contract.Recovery {
 			r.Configuration.SecretsIncluded = false
 		}
 	}
+	r.Configuration.BuildContext = newestBuild(in)
 	return r
+}
+
+// newestBuild describes the build context of the newest point that has one
+// (BL-401): the source archive of its release, restored with restic dump.
+func newestBuild(in Input) *contract.RecoveryBuildContext {
+	var newest *restic.Snapshot
+	for i := range in.Snapshots {
+		s := &in.Snapshots[i]
+		if k, _ := s.Tag("kind"); k != contract.KindBuild {
+			continue
+		}
+		if newest == nil || s.Time.After(newest.Time) {
+			newest = s
+		}
+	}
+	if newest == nil {
+		return nil
+	}
+	sha, _ := newest.Tag("git")
+	bc := &contract.RecoveryBuildContext{GitSHA: sha, Path: "build/" + sha + ".tar", Tags: append([]string{}, newest.Tags...)}
+	if in.BuildBytes > 0 {
+		b := in.BuildBytes
+		bc.Bytes = &b
+	}
+	return bc
 }
 
 // JSON encodes recovery.json and returns it with its hash (kit_hash).
