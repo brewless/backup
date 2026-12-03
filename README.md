@@ -69,9 +69,14 @@ Runs of one environment never overlap: `status.json` names the running run, with
 
 ### Buckets
 
-A read-only `rclone mount` with `--use-server-modtime` (and a one-minute directory cache, which keeps the mount under 1 GB at a million objects), and `restic backup --ignore-inode --ignore-ctime`. Unchanged objects are only listed; new and changed ones are read. S3 metadata (content type, cache control, disposition, encoding, checksums, `x-amz-meta-*`) goes into `manifest/<bucket>.jsonl` in the same snapshot. The manifest is incremental: only objects whose size, last-modified time or ETag changed get a HEAD request. Exclusions per prefix (`cache/`), name pattern (`*.tmp`) or path pattern (`logs/**/*.gz`). Big buckets can be split into one snapshot per top-level prefix (`shard: prefix`).
+Each bucket is read in one of two ways, as the plan item's `source` says:
 
-The mount needs FUSE: `/dev/fuse` and `CAP_SYS_ADMIN`, also as root. The image runs as root. rclone mounts through `fusermount3` as uid 0 too, and without `CAP_SYS_ADMIN` the kernel refuses it with `fusermount3: mount failed: Operation not permitted`. `brewless-backup selftest --offline` mounts a local directory through FUSE and reads a file back, and logs the effective uid, whether `CAP_SYS_ADMIN` is effective and whether `/dev/fuse` is writable. A failed bucket mount carries the same facts and rclone's own last lines.
+- `copy` (the default): `rclone copy --use-server-modtime` copies the bucket to the job's disk, every object a file with its LastModified time, and the copy is removed after the run. A Scaleway Serverless Job cannot mount (it has no `CAP_SYS_ADMIN`), so this is how a job backs up a bucket. Before copying, the runner compares the bucket's listed size with the free disk space and `limits.copy_bytes` (8 GB by default); a bucket that does not fit fails with `source_too_large` and nothing is copied.
+- `mount`: a read-only `rclone mount` with `--use-server-modtime` (and a one-minute directory cache, which keeps the mount under 1 GB at a million objects), only on the temporary Instance, for buckets larger than a job's disk. It needs `/dev/fuse` and `CAP_SYS_ADMIN`, also as root.
+
+Both give restic the same tree, and `restic backup --ignore-inode --ignore-ctime` reads only new and changed objects into the repository. S3 metadata (content type, cache control, disposition, encoding, checksums, `x-amz-meta-*`) goes into `manifest/<bucket>.jsonl` in the same snapshot. The manifest is incremental: only objects whose size, last-modified time or ETag changed get a HEAD request. Exclusions per prefix (`cache/`), name pattern (`*.tmp`) or path pattern (`logs/**/*.gz`). Big buckets can be split into one snapshot per top-level prefix (`shard: prefix`).
+
+`brewless-backup selftest --offline` mounts a local directory through FUSE and reads a file back, and logs the effective uid, whether `CAP_SYS_ADMIN` is effective and whether `/dev/fuse` is writable.
 
 ### Configuration
 

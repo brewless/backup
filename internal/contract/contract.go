@@ -156,6 +156,8 @@ type Item struct {
 	Credentials string   `json:"credentials,omitempty"`
 	Exclude     []string `json:"exclude,omitempty"`
 	Shard       string   `json:"shard,omitempty"`
+	// Source is how a bucket is read: SourceCopy (the default) or SourceMount.
+	Source string `json:"source,omitempty"`
 	// Databases "all" (kind database only, BL-398): every logical database
 	// on the instance, each exported on its own, but the system databases
 	// and ExcludeDatabases. The runner marks one database of such an item
@@ -210,7 +212,20 @@ type Limits struct {
 	RunSeconds         int     `json:"run_seconds"`
 	CheckSubsetPercent float64 `json:"check_subset_percent"`
 	FullCheckDay       int     `json:"full_check_day"`
+	// CopyBytes is the largest bucket the job copies to its disk (source
+	// copy); a larger one runs on the temporary Instance with source mount.
+	// 0: only the free disk space limits a copy.
+	CopyBytes int64 `json:"copy_bytes,omitempty"`
 }
+
+// How a bucket item is read (plan item "source").
+const (
+	// SourceCopy copies the bucket to the job's disk with rclone copy; a
+	// Serverless Job has no CAP_SYS_ADMIN and cannot mount.
+	SourceCopy = "copy"
+	// SourceMount mounts the bucket read-only; only on the temporary Instance.
+	SourceMount = "mount"
+)
 
 // Primary returns the primary destination.
 func (p *Plan) Primary() (Destination, bool) {
@@ -406,6 +421,7 @@ const (
 	ErrSecretMissing          = "secret_missing"
 	ErrSourceUnreachable      = "source_unreachable"
 	ErrSourceDenied           = "source_denied"
+	ErrSourceTooLarge         = "source_too_large"
 	ErrExportFailed           = "export_failed"
 	ErrExportTimeout          = "export_timeout"
 	ErrDumpFailed             = "dump_failed"

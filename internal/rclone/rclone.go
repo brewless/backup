@@ -211,6 +211,35 @@ func mount(ctx context.Context, source, dir string, env, extra []string) (*Mount
 	return nil, errors.New("rclone mount did not come up within 60 s")
 }
 
+// CopyBucket copies remote:bucket into dir with rclone copy: every object
+// a file, with S3's LastModified as its mtime (--use-server-modtime), as
+// the mount shows it. filters are the same rclone filter flags as for the
+// mount. dir should be empty: nothing is deleted there.
+func CopyBucket(ctx context.Context, r Remote, bucket, dir string, filters []string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	args := []string{"copy", r.Path(bucket, ""), dir,
+		"--use-server-modtime", "--s3-no-head-object", "--no-check-dest", "--no-traverse",
+		"--transfers", "16", "--checkers", "16",
+		"--log-level", "NOTICE", "--use-json-log"}
+	args = append(args, filters...)
+	cmd := exec.CommandContext(ctx, Bin, args...)
+	cmd.Env = append(baseEnv(), r.Env()...)
+	tw := logx.Tool("rclone")
+	defer tw.Close()
+	last := &tail{}
+	cmd.Stderr = io.MultiWriter(tw, last)
+	cmd.Stdout = tw
+	if err := cmd.Run(); err != nil {
+		if out := last.String(); out != "" {
+			return fmt.Errorf("rclone copy: %w: %s", err, out)
+		}
+		return fmt.Errorf("rclone copy: %w", err)
+	}
+	return nil
+}
+
 func mounted(dir string, before os.FileInfo) bool {
 	b, err := os.ReadFile("/proc/self/mountinfo")
 	if err == nil {

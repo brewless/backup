@@ -17,6 +17,7 @@ import (
 	"github.com/brewless/backup/internal/bucket"
 	"github.com/brewless/backup/internal/contract"
 	"github.com/brewless/backup/internal/db"
+	"github.com/brewless/backup/internal/disk"
 	"github.com/brewless/backup/internal/kit"
 	"github.com/brewless/backup/internal/rclone"
 	"github.com/brewless/backup/internal/restic"
@@ -441,23 +442,67 @@ func (r *Runner) directDump(ctx context.Context, repo *restic.Repo, it contract.
 // ---- buckets ----
 
 // BucketSource presents a bucket's objects as files in dir, with
-// LastModified as mtime, for restic to read. The read-only rclone mount is
-// the implementation; a fallback (an Instance, or a local spool fed to
-// restic in chunks) can replace it without touching the restic handling,
-// should Serverless Jobs not allow FUSE.
+// LastModified as mtime, for restic to read; Close takes them away again.
+// The plan item's source picks one (contract "plan.json"): copy, the
+// default, copies the bucket to the job's disk, because a Serverless Job
+// has no CAP_SYS_ADMIN and cannot mount (pilot, 3 December 2026); mount is
+// the read-only rclone mount, for the temporary Instance.
 type BucketSource interface {
 	Open(ctx context.Context, bucket, dir string, filters []string) (io.Closer, error)
 }
 
-// NewBucketSource returns the source for a region's buckets.
-var NewBucketSource = func(r *Runner, region string) BucketSource {
-	return mountSource{remote: r.SourceRemote(region)}
+// NewBucketSource returns the source a bucket item asks for.
+var NewBucketSource = func(r *Runner, it contract.Item) BucketSource {
+	if it.Source == contract.SourceMount {
+		return mountSource{remote: r.SourceRemote(it.Region)}
+	}
+	return copySource{remote: r.SourceRemote(it.Region)}
 }
 
 type mountSource struct{ remote rclone.Remote }
 
 func (m mountSource) Open(ctx context.Context, bucket, dir string, filters []string) (io.Closer, error) {
 	return rclone.MountReadOnly(ctx, m.remote, bucket, dir, filters)
+}
+
+type copySource struct{ remote rclone.Remote }
+
+// Open copies the bucket into dir, which it empties first; Close removes it.
+func (c copySource) Open(ctx context.Context, bucket, dir string, filters []string) (io.Closer, error) {
+	if err := os.RemoveAll(dir); err != nil {
+		return nil, err
+	}
+	cl := removeDir(dir)
+	if err := rclone.CopyBucket(ctx, c.remote, bucket, dir, filters); err != nil {
+		_ = cl.Close()
+		return nil, err
+	}
+	return cl, nil
+}
+
+type removeDir string
+
+func (d removeDir) Close() error { return os.RemoveAll(string(d)) }
+
+// copyHeadroom is the free space a copy leaves for restic's cache and the
+// manifest.
+const copyHeadroom = 512 << 20
+
+// fitsOnDisk refuses a copy that would not fit: above limits.copy_bytes,
+// or more than the free space under dir less the headroom. Nothing is
+// copied then, not even a part.
+func (r *Runner) fitsOnDisk(dir string, size int64) error {
+	if max := r.Plan.Limits.CopyBytes; max > 0 && size > max {
+		return fmt.Errorf("the bucket holds %s, more than the %s a job copies to its disk (limits.copy_bytes); it needs source mount on the temporary Instance", bucket.FormatSize(size), bucket.FormatSize(max))
+	}
+	free, err := disk.Free(dir)
+	if err != nil {
+		return fmt.Errorf("reading the free disk space: %w", err)
+	}
+	if size+copyHeadroom > free {
+		return fmt.Errorf("the bucket holds %s and the job's disk has %s free; it needs source mount on the temporary Instance", bucket.FormatSize(size), bucket.FormatSize(free))
+	}
+	return nil
 }
 
 func (r *Runner) srcDir() string {
@@ -522,11 +567,21 @@ func (r *Runner) backupBucket(ctx context.Context, repo *restic.Repo, primary st
 	}
 	r.log().Info("manifest written", "item", it.Name, "objects", stats.Objects, "heads", stats.Heads, "reused", stats.Reused)
 
-	// 2. The read-only mount.
+	// 2. The objects as files: copied to the job's disk, or mounted.
 	mountDir := filepath.Join(dir, "buckets", it.Name)
-	mnt, err := NewBucketSource(r, it.Region).Open(ctx, it.Name, mountDir, excl.RcloneFilters())
+	verb := "copying"
+	if it.Source == contract.SourceMount {
+		verb = "mounting"
+	} else if err := r.fitsOnDisk(dir, stats.Bytes); err != nil {
+		return fail(contract.ErrSourceTooLarge, err)
+	}
+	mnt, err := NewBucketSource(r, it).Open(ctx, it.Name, mountDir, excl.RcloneFilters())
 	if err != nil {
-		return fail(contract.ErrSourceUnreachable, fmt.Errorf("mounting the bucket: %w", err))
+		code := contract.ErrSourceUnreachable
+		if isDenied(err) {
+			code = contract.ErrSourceDenied
+		}
+		return fail(code, fmt.Errorf("%s the bucket: %w", verb, err))
 	}
 	defer mnt.Close()
 
