@@ -183,3 +183,9 @@ Read only, through the CLI's API:
 The Managed Database of test is **not** in the backup (check 2 fails), because it is not a resource of the environment. A drill can only restore the files and the configuration until it is.
 
 Switching backups on through the API was refused by the permission check of the session running the drill. Nothing was changed. Jasper switches it on in the console, or gives that session permission.
+
+### 2 December 2026, 21:04 CET: a backup of leo-club-meppel production failed (runner v0.2.0)
+
+A "Back up now" for the application Leo club website (organisation coding-agency, production) ended **failed** with `secret_missing`. The runner looked its key up with `GET /secrets?name=`, and the Secret Manager condition on the runner's identity refuses that call.
+
+The fix is brewless/backup#8: the runner reaches its key by `BB_RUNNER_KEY_SECRET_ID` instead. It ships with runner v0.3.0. No DR drill was possible from this run.

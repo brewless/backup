@@ -110,6 +110,7 @@
     "key": "source/privasearch/40f13e10683f.tar"
   },
   "runner_key_mirror": {
-    "region": "nl-ams"
+    "region": "nl-ams",
+    "secret": "7b8c9d0e-1111-4222-8333-944455556666"
   }
 }
