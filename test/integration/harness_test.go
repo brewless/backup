@@ -177,8 +177,10 @@ type fakeAPI struct {
 	names    map[string]string   // name → id
 	backups  map[string][]map[string]any
 	exportOK bool
-	files    map[string][]byte // download path → content
-	logs     []string          // Object Storage log lines Cockpit's Loki answers with (change feed)
+	// exportDenied answers the export of a native backup with 403, as Scaleway does a read-only role.
+	exportDenied bool
+	files        map[string][]byte // download path → content
+	logs         []string          // Object Storage log lines Cockpit's Loki answers with (change feed)
 	// databases are Serverless SQL Databases by id: their endpoint, as the API names it.
 	databases map[string]string
 	// instanceDatabases are the logical databases of a Managed Database instance by id (BL-398).
@@ -276,7 +278,17 @@ func newAPI(t *testing.T) *fakeAPI {
 		}
 		w.WriteHeader(404)
 	}
-	mux.HandleFunc("POST /serverless-sqldb/v1alpha1/regions/{region}/backups/{id}/export", exportOrGet)
+	mux.HandleFunc("POST /serverless-sqldb/v1alpha1/regions/{region}/backups/{id}/export", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		denied := a.exportDenied
+		a.mu.Unlock()
+		if denied {
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]any{"type": "permissions_denied", "message": "insufficient permissions"})
+			return
+		}
+		exportOrGet(w, r)
+	})
 	mux.HandleFunc("GET /serverless-sqldb/v1alpha1/regions/{region}/backups/{id}", exportOrGet)
 	mux.HandleFunc("/download/{id}", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()

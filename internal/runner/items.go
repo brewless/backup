@@ -79,11 +79,22 @@ func (r *Runner) backupDatabase(ctx context.Context, repo *restic.Repo, primary 
 	if method == "native_export" {
 		var fellBack bool
 		sum, meta, fellBack, err = r.nativeExport(ctx, repo, it)
-		if fellBack {
+		switch {
+		case fellBack:
 			f := "dump"
 			res.Fallback = &f
 			method = "dump"
 			r.log().Info("no native backup newer than 26 hours; dumping directly", "item", it.Name)
+		case err != nil && scw.IsDenied(err):
+			// The runner's role may read a database but not export the
+			// provider's own backup of it: a read-only role at Scaleway
+			// (ServerlessSQLDatabaseReadOnly) is refused the export. The
+			// dump reads the same data with what the role does allow.
+			f := "dump"
+			res.Fallback = &f
+			method = "dump"
+			r.log().Warn("the native export was refused; dumping directly", "item", it.Name, "error", scrub.Default.String(err.Error()))
+			err = nil
 		}
 	}
 	if method == "dump" {
