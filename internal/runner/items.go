@@ -38,7 +38,7 @@ var (
 
 // tags of a snapshot of this run.
 func (r *Runner) tags(itemID, kind string, extra ...string) []string {
-	t := []string{"bb", "env:" + r.Env.Environment, "run:" + r.RunID, "item:" + itemID, "kind:" + kind}
+	t := []string{"bb", "env:" + r.Env.Environment, "run:" + r.pointRun(), "item:" + itemID, "kind:" + kind}
 	return append(t, extra...)
 }
 

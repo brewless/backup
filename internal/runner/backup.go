@@ -119,7 +119,13 @@ func (r *Runner) Backup(ctx context.Context) int {
 	if err := r.ensureRunnerKey(ctx); err != nil {
 		return failRun(contract.ErrSecretMissing, err)
 	}
-	r.mirrorRunnerKey(ctx)
+	// The temporary Instance (--source mount) backs up only the mount
+	// buckets, into the primary only: it holds no secondary's credentials
+	// (T-K6), and the job keeps the key's second copy.
+	mountRun := r.Source == contract.SourceMount
+	if !mountRun {
+		r.mirrorRunnerKey(ctx)
+	}
 	repo, err := r.ensureRepo(ctx, primary, nil)
 	if err != nil {
 		code := classifyDest(err, contract.ErrDestinationUnreachable)
@@ -142,9 +148,18 @@ func (r *Runner) Backup(ctx context.Context) int {
 		}
 	}
 
-	// Items: databases first, then buckets, then the configuration.
+	// Items: databases first, then buckets, then the configuration. The
+	// temporary Instance (--source mount) takes only the mount buckets.
 	ordered := append([]contract.Item(nil), p.Items...)
 	sort.SliceStable(ordered, func(i, j int) bool { return rank(ordered[i]) < rank(ordered[j]) })
+	if mountRun {
+		ordered = mountItems(ordered)
+		if len(ordered) == 0 {
+			r.log().Info("the plan has no bucket with source mount; nothing to do")
+			fin.Status = contract.StatusSuccessful
+			return r.Finish(ctx, fin, nil, dests)
+		}
+	}
 	metas := map[string]kit.DBMeta{}
 	var snaps []string
 	bytesAdded, buildBytes := int64(0), int64(0)
@@ -152,6 +167,13 @@ func (r *Runner) Backup(ctx context.Context) int {
 		if r.PastDeadline() {
 			res := newResult(it, r.now())
 			res.Status, res.Error, res.FinishedAt = contract.StatusSkipped, &contract.Error{Code: contract.ErrDeadline, Message: "the run's deadline passed before this item started"}, r.now()
+			fin.Items = append(fin.Items, res)
+			continue
+		}
+		// The job never mounts: a bucket with source mount is the Instance's.
+		if !mountRun && isMountItem(it) {
+			res := newResult(it, r.now())
+			res.Status, res.FinishedAt = contract.StatusSkipped, r.now()
 			fin.Items = append(fin.Items, res)
 			continue
 		}
@@ -176,7 +198,9 @@ func (r *Runner) Backup(ctx context.Context) int {
 		fin.Items = append(fin.Items, o.result)
 	}
 	r.consistentStep(ctx, contract.Item{}, &fin)
-	if !r.PastDeadline() {
+	if mountRun {
+		// No configuration and no build context: the job's run has them.
+	} else if !r.PastDeadline() {
 		r.SetItem("configuration")
 		o := r.backupConfig(ctx, repo, primary.ID, envRaw, envSnap)
 		snaps = append(snaps, o.snaps...)
@@ -189,7 +213,7 @@ func (r *Runner) Backup(ctx context.Context) int {
 			Error: &contract.Error{Code: contract.ErrDeadline, Message: "the run's deadline passed before the configuration"}})
 	}
 	// The build context after the configuration (BL-401).
-	if p.BuildContext != nil {
+	if p.BuildContext != nil && !mountRun {
 		if r.PastDeadline() {
 			fin.Items = append(fin.Items, r.buildSkipped())
 		} else {
@@ -209,9 +233,12 @@ func (r *Runner) Backup(ctx context.Context) int {
 
 	failed, succeeded := 0, 0
 	for _, it := range fin.Items {
-		switch it.Status {
-		case contract.StatusSuccessful:
+		switch {
+		case it.Status == contract.StatusSuccessful:
 			succeeded++
+		case isOnInstance(it):
+			// Neither: the Instance's run.finished completes the point.
+			continue
 		default:
 			failed++
 		}
@@ -246,6 +273,11 @@ func (r *Runner) Backup(ctx context.Context) int {
 
 	// Secondaries, filled from the primary only when its check passed (rule 5).
 	for _, d := range p.Secondaries() {
+		if mountRun {
+			// The next job run's restic copy takes these snapshots there.
+			fin.Destinations = append(fin.Destinations, contract.DestResult{ID: d.ID, Status: contract.StatusSkipped})
+			continue
+		}
 		if r.PastDeadline() {
 			fin.Destinations = append(fin.Destinations, contract.DestResult{ID: d.ID, Status: contract.StatusSkipped, Error: &contract.Error{Code: contract.ErrDeadline, Message: "deadline passed before the copy"}})
 			continue
@@ -274,7 +306,9 @@ func (r *Runner) Backup(ctx context.Context) int {
 	// Overall status.
 	destFailed := false
 	for _, d := range fin.Destinations {
-		if d.Status != contract.StatusSuccessful {
+		// The Instance leaves the secondaries to the next job run.
+		leftToJob := mountRun && d.Status == contract.StatusSkipped && d.Error == nil
+		if d.Status != contract.StatusSuccessful && !leftToJob {
 			destFailed = true
 		}
 	}
@@ -304,6 +338,26 @@ func (r *Runner) Backup(ctx context.Context) int {
 	}
 	_ = snaps
 	return r.Finish(ctx, fin, nil, dests)
+}
+
+func isMountItem(it contract.Item) bool {
+	return it.Kind == contract.KindBucket && it.Source == contract.SourceMount
+}
+
+func mountItems(items []contract.Item) []contract.Item {
+	var out []contract.Item
+	for _, it := range items {
+		if isMountItem(it) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// isOnInstance is a job's bucket with source mount: skipped without an
+// error, which the temporary Instance backs up for the same point.
+func isOnInstance(it contract.ItemResult) bool {
+	return it.Status == contract.StatusSkipped && it.Error == nil
 }
 
 func rank(it contract.Item) int {
@@ -350,7 +404,7 @@ func firstError(fin contract.RunFinished) *contract.Error {
 // missingFromRun lists successful items whose snapshots are not in the
 // repository under this run's tag.
 func (r *Runner) missingFromRun(ctx context.Context, repo *restic.Repo, items []contract.ItemResult) string {
-	snaps, err := repo.Snapshots(ctx, "run:"+r.RunID)
+	snaps, err := repo.Snapshots(ctx, "run:"+r.pointRun())
 	if err != nil {
 		return "(could not list: " + err.Error() + ")"
 	}
@@ -440,7 +494,7 @@ func (r *Runner) mapCopies(ctx context.Context, d contract.Destination, items []
 	if err != nil {
 		return
 	}
-	snaps, err := repo.Snapshots(ctx, "run:"+r.RunID)
+	snaps, err := repo.Snapshots(ctx, "run:"+r.pointRun())
 	if err != nil {
 		return
 	}

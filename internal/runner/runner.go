@@ -43,6 +43,13 @@ type Runner struct {
 	RequestID string
 	RunID     string
 	Started   time.Time
+	// Source is backup's --source: contract.SourceCopy, the job's (the
+	// default), or contract.SourceMount, the temporary Instance's.
+	Source string
+	// PointRun is the job run whose recovery point a --source mount run
+	// joins (--run): its snapshots carry run:<PointRun>, its reports the
+	// run id <PointRun>-mount.
+	PointRun string
 
 	Store *state.Store
 	Hook  *webhook.Sender
@@ -61,6 +68,14 @@ type Runner struct {
 	selfExe    string
 	// consist is application-consistent mode for this run (consistent.go).
 	consist *consistent
+}
+
+// pointRun is the run id in the snapshots' run: tag: the recovery point.
+func (r *Runner) pointRun() string {
+	if r.PointRun != "" {
+		return r.PointRun
+	}
+	return r.RunID
 }
 
 // New prepares a run from the environment.

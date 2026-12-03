@@ -29,6 +29,7 @@ const usage = `brewless-backup %s: backups into your own buckets, with restic an
 
 Usage:
   brewless-backup backup [--trigger schedule|manual|cli|rollout]
+  brewless-backup backup --source mount --run ID   on the temporary Instance: the mount buckets of the job's run ID
   brewless-backup maintain [--request ID]   (requests: pin, unpin, remove-key)
   brewless-backup run restore|dump|restore-test|test-destination|recovery-key|rotate-key|rotate --request ID
   brewless-backup run selftest
@@ -111,6 +112,8 @@ func command(ctx context.Context, cmd string, args []string, stderr io.Writer) i
 	trigger := fs.String("trigger", "schedule", "")
 	request := fs.String("request", "", "")
 	workDir := fs.String("work-dir", "", "")
+	source := fs.String("source", contract.SourceCopy, "")
+	pointRun := fs.String("run", "", "")
 	sub := ""
 	if cmd == "run" {
 		if len(args) == 0 {
@@ -148,6 +151,20 @@ func command(ctx context.Context, cmd string, args []string, stderr io.Writer) i
 		fmt.Fprintln(stderr, "backup takes no --request")
 		return exitcode.Config
 	}
+	// The job copies (--source copy); the temporary Instance mounts the
+	// plan's mount buckets for the job's run (--source mount --run ID).
+	if *source != contract.SourceCopy && *source != contract.SourceMount {
+		fmt.Fprintln(stderr, "--source must be copy or mount")
+		return exitcode.Config
+	}
+	if cmd != "backup" && (*source != contract.SourceCopy || *pointRun != "") {
+		fmt.Fprintln(stderr, "--source and --run belong to backup")
+		return exitcode.Config
+	}
+	if (*source == contract.SourceMount) != (*pointRun != "") || !validRunID(*pointRun) {
+		fmt.Fprintln(stderr, "backup --source mount needs --run <run id of the job's backup>, and only it")
+		return exitcode.Config
+	}
 	if cmd == "run" && sub != "selftest" && *request == "" {
 		fmt.Fprintln(stderr, "run "+sub+" needs --request ID")
 		return exitcode.Config
@@ -158,6 +175,12 @@ func command(ctx context.Context, cmd string, args []string, stderr io.Writer) i
 		env.WorkDir = *workDir
 	}
 	r := runner.New(env, cmd, *trigger)
+	if cmd == "backup" {
+		r.Source = *source
+		// Its own run id is JOB_RUN_ID, which the control plane sets to
+		// <run id>-mount; --run only names the point its snapshots join.
+		r.PointRun = *pointRun
+	}
 	if (cmd == "run" && sub != "selftest") || (cmd == "maintain" && *request != "") {
 		r.RequestID = strings.ToLower(*request)
 	}
@@ -191,6 +214,20 @@ func command(ctx context.Context, cmd string, args []string, stderr io.Writer) i
 		return r.RunSelfTest(ctx)
 	}
 	return r.RunRequest(ctx, sub, strings.ToLower(*request))
+}
+
+// validRunID keeps --run to a run id: letters, digits and dashes.
+func validRunID(id string) bool {
+	if len(id) > 100 {
+		return false
+	}
+	for _, c := range id {
+		ok := c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func refusedOrCode(ctx context.Context, r *runner.Runner, err error) int {

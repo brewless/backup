@@ -18,7 +18,8 @@ import (
 )
 
 // BL-441, contract "plan.json" source: a Serverless Job cannot mount (no
-// CAP_SYS_ADMIN), so a bucket is copied to the job's disk by default.
+// CAP_SYS_ADMIN), so a bucket is copied to the job's disk by default; a
+// bucket with source mount is mounted by the temporary Instance.
 // A copy gives restic the same tree as the mount (paths, sizes, mtimes),
 // the same manifest, and so the same restore; sharded too. The copy is
 // gone after the run, and a bucket larger than limits.copy_bytes fails
@@ -60,6 +61,11 @@ func TestCopySource(t *testing.T) {
 
 	if r := e.run("backup"); r.code != 0 {
 		t.Fatalf("backup exit %d\n%s", r.code, r.stdout)
+	}
+	// The job leaves the mount items to the temporary Instance.
+	runID := e.hook.find("run.finished")[0]["run_id"].(string)
+	if r := e.run("backup", "--source", "mount", "--run", runID); r.code != 0 {
+		t.Fatalf("Instance backup exit %d\n%s", r.code, r.stdout)
 	}
 	if left, _ := filepath.Glob(filepath.Join(e.work, "src", "buckets", "*", "*")); len(left) > 0 {
 		t.Fatalf("the copy was left on disk: %v", left)
@@ -114,7 +120,6 @@ func TestCopySource(t *testing.T) {
 	}
 
 	// The same restore: objects and metadata, from the copy.
-	runID := e.hook.find("run.finished")[0]["run_id"].(string)
 	restored := "restored-" + randHex(4)
 	bucket(t, restored, "", 0)
 	req := e.request("restore", map[string]any{"restore": map[string]any{
