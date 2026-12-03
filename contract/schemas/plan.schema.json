@@ -134,6 +134,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 28
+        },
+        "copy_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Above this bucket size the control plane runs the bucket on the temporary Instance with source mount (default 8 GB)."
         }
       }
     },
@@ -376,6 +381,13 @@
           },
           "uniqueItems": true,
           "description": "With databases all: logical databases left out, besides the ones the runner always leaves out (rdb, _rdb, postgres, template0, template1)."
+        },
+        "source": {
+          "enum": [
+            "copy",
+            "mount"
+          ],
+          "description": "For a bucket: copy to the job disk (Serverless Job) or mount (temporary Instance only)."
         }
       },
       "allOf": [

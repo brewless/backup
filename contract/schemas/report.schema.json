@@ -75,6 +75,7 @@
                 "secret_missing",
                 "source_unreachable",
                 "source_denied",
+                "source_too_large",
                 "export_failed",
                 "export_timeout",
                 "dump_failed",
