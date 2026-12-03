@@ -71,7 +71,7 @@ Runs of one environment never overlap: `status.json` names the running run, with
 
 A read-only `rclone mount` with `--use-server-modtime` (and a one-minute directory cache, which keeps the mount under 1 GB at a million objects), and `restic backup --ignore-inode --ignore-ctime`. Unchanged objects are only listed; new and changed ones are read. S3 metadata (content type, cache control, disposition, encoding, checksums, `x-amz-meta-*`) goes into `manifest/<bucket>.jsonl` in the same snapshot. The manifest is incremental: only objects whose size, last-modified time or ETag changed get a HEAD request. Exclusions per prefix (`cache/`), name pattern (`*.tmp`) or path pattern (`logs/**/*.gz`). Big buckets can be split into one snapshot per top-level prefix (`shard: prefix`).
 
-The mount needs FUSE: `/dev/fuse` and `CAP_SYS_ADMIN` (the image runs as an unprivileged user and uses the setuid `fusermount3`).
+The mount needs FUSE: `/dev/fuse` and `CAP_SYS_ADMIN`. The image runs as root: in a Scaleway Serverless Job the mount failed as a non-root user, where it worked as root (pilot, 3 December 2026). `brewless-backup selftest --offline` mounts a local directory through FUSE as the user it runs as and reads a file back; a failed mount names rclone's own error.
 
 ### Configuration
 

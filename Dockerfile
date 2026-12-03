@@ -70,8 +70,7 @@ RUN apt-get update \
  && apt-get update \
  && apt-get install -y --no-install-recommends tzdata fuse3 libpq5 liblz4-1 libreadline8t64 libzstd1 zlib1g mariadb-client-core \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/* /usr/share/doc/*/changelog* /usr/share/man/* \
- && echo user_allow_other >> /etc/fuse.conf \
- && useradd --system --uid 10001 --home-dir /var/lib/brewless-backup --create-home brewless
+ && echo user_allow_other >> /etc/fuse.conf
 COPY --from=tools /out/restic /out/rclone /usr/local/bin/
 COPY --from=clients /clients/ /usr/local/bin/
 COPY --from=build /out/brewless-backup /usr/local/bin/brewless-backup
@@ -80,8 +79,12 @@ COPY licenses/ /usr/share/doc/brewless-backup/licenses/
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/var/lib/brewless-backup \
     TMPDIR=/var/lib/brewless-backup/tmp
-RUN mkdir -p /var/lib/brewless-backup/tmp && chown -R brewless /var/lib/brewless-backup
-USER 10001
+RUN mkdir -p /var/lib/brewless-backup/tmp
+# The runner runs as root. The bucket adapter's `rclone mount` failed in a
+# Serverless Job as a non-root user, where the FUSE probe as root passed
+# (pilot, 3 December 2026). The job is the only process in its container,
+# sees only the secrets and buckets its identity is given, and never runs
+# customer code; root inside it widens nothing outside the container.
 WORKDIR /var/lib/brewless-backup
 LABEL org.opencontainers.image.source="https://github.com/brewless/backup" \
       org.opencontainers.image.licenses="Apache-2.0" \

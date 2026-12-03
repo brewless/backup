@@ -17,6 +17,7 @@ The latest minor release gets security fixes. Brewless pins the runner image by 
 - Backup data is encrypted by restic (AES-256-CTR + Poly1305) inside the customer's account, before it leaves the job. Brewless never receives backup data, object keys, variable values or keys. Reports hold names, sizes, times, counts and restic ids only.
 - The runner key lives in the customer's Secret Manager. Brewless creates the job definition and could therefore technically read it. We say so plainly and do not call this "zero-knowledge". The recovery key is handed over once, encrypted to a key pair the customer's browser made (RSA-OAEP-256), and is never stored by Brewless.
 - Logs pass a scrubber; tests feed known secrets through every output path (threat model T-K1).
+- The image runs as root, because the bucket adapter's FUSE mount (`rclone mount`) does not work as a non-root user in a Scaleway Serverless Job. The job is the only process in its container, never runs customer code, and has only the rights of its own identity (runner, prune or restore) in the customer's account; root in the container adds nothing to those.
 - Supply chain: images and binaries are built in public CI, signed with cosign keyless, published with an SBOM (syft) and SLSA provenance, and scanned with grype (the release fails on a Critical finding). restic and rclone are checked against their projects' signed checksums and a pinned SHA-256.
 
 The full threat model is [contract/threat-model.md](contract/threat-model.md).
