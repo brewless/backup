@@ -29,7 +29,7 @@ const usage = `brewless-backup %s: backups into your own buckets, with restic an
 Usage:
   brewless-backup backup [--trigger schedule|manual|cli|rollout]
   brewless-backup maintain [--request ID]   (requests: pin, unpin, remove-key)
-  brewless-backup run restore|dump|test-destination|recovery-key|rotate-key --request ID
+  brewless-backup run restore|dump|restore-test|test-destination|recovery-key|rotate-key|rotate --request ID
   brewless-backup run selftest
   brewless-backup recover --help        restore without Brewless
   brewless-backup selftest --offline    check the tools in this image
@@ -133,7 +133,7 @@ func command(ctx context.Context, cmd string, args []string, stderr io.Writer) i
 		fmt.Fprintln(stderr, "--trigger must be schedule, manual, cli or rollout")
 		return exitcode.Config
 	}
-	kinds := map[string]bool{contract.RequestRestore: true, contract.RequestDump: true, contract.RequestTestDestination: true, contract.RequestRecoveryKey: true, contract.RequestRotateKey: true, "selftest": true}
+	kinds := map[string]bool{contract.RequestRestore: true, contract.RequestDump: true, contract.RequestTestDestination: true, contract.RequestRecoveryKey: true, contract.RequestRestoreTest: true, contract.RequestRotateKey: true, contract.RequestRotate: true, "selftest": true}
 	if cmd == "run" && contract.MaintainRequests[sub] {
 		// It deletes or replaces repository files: only the prune identity may.
 		fmt.Fprintf(stderr, "%s runs as `maintain --request ID`, not under run\n", sub)

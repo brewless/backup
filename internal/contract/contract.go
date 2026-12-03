@@ -64,6 +64,49 @@ type Plan struct {
 	Unsupported     []Skipped     `json:"unsupported"`
 	Destinations    []Destination `json:"destinations"`
 	Limits          Limits        `json:"limits"`
+	// BuildContext is v2 (BL-401): where the source archive of the live
+	// release waits. Nil: no build context is taken.
+	BuildContext *BuildContext `json:"build_context,omitempty"`
+	// RunnerKeyMirror is v2 (BL-401): a second copy of the runner key in
+	// Secret Manager of another region (the primary repository's), so a
+	// rebuild can open the repository when the environment's region is gone.
+	RunnerKeyMirror *KeyMirror `json:"runner_key_mirror,omitempty"`
+	// Consistent is application-consistent mode (BL-403); nil without it.
+	Consistent *Consistent `json:"consistent,omitempty"`
+	// ChangeFeed names the buckets read through the Object Storage log (BL-403); nil without it.
+	ChangeFeed *ChangeFeed `json:"change_feed,omitempty"`
+}
+
+// KeyMirror names the region of the runner key's second copy. The secret
+// has the runner key's own name and path there.
+type KeyMirror struct {
+	Region string `json:"region"`
+}
+
+// ForeignRepository is a repository of another environment that a request
+// reads (BL-401: the rebuild of an environment in another region reads the
+// old environment's repository): the destination as that environment's
+// plan names it, and where its runner key can be read.
+type ForeignRepository struct {
+	Destination Destination `json:"destination"`
+	Key         SecretRef   `json:"key"`
+}
+
+// SecretRef is a secret in Secret Manager, by region and id.
+type SecretRef struct {
+	Region string `json:"region"`
+	Secret string `json:"secret"`
+}
+
+// BuildContext names the source archive of the live release in the source
+// bucket of the environment's project (contract, "Build context and
+// disaster recovery").
+type BuildContext struct {
+	Release string `json:"release"`
+	GitSHA  string `json:"git_sha"`
+	Region  string `json:"region"`
+	Bucket  string `json:"bucket"`
+	Key     string `json:"key"`
 }
 
 type Schedule struct {
@@ -88,6 +131,8 @@ const (
 	KindDatabase           = "database"
 	KindBucket             = "bucket"
 	KindConfig             = "config"
+	// KindBuild is the build context (BL-401): the source of the release.
+	KindBuild = "build"
 
 	// Restore target kinds (request.schema.json).
 	TargetBucket               = "bucket"
@@ -109,6 +154,24 @@ type Item struct {
 	Credentials string   `json:"credentials,omitempty"`
 	Exclude     []string `json:"exclude,omitempty"`
 	Shard       string   `json:"shard,omitempty"`
+	// Databases "all" (kind database only, BL-398): every logical database
+	// on the instance, each exported on its own, but the system databases
+	// and ExcludeDatabases. The runner marks one database of such an item
+	// with OneOf, which is never in a plan.
+	Databases        string   `json:"databases,omitempty"`
+	ExcludeDatabases []string `json:"exclude_databases,omitempty"`
+	OneOf            string   `json:"-"`
+}
+
+// DatabasesAll is the value of Databases for every database of an instance.
+const DatabasesAll = "all"
+
+// SystemDatabases are never backed up of an instance with databases "all".
+var SystemDatabases = []string{"rdb", "_rdb", "postgres", "template0", "template1"}
+
+// AllDatabases reports whether the item backs up every database of its instance.
+func (i Item) AllDatabases() bool {
+	return i.Kind == KindDatabase && i.Databases == DatabasesAll
 }
 
 // IsDatabase reports whether the item is a database of either kind.
@@ -310,6 +373,11 @@ const (
 	EventKeyRemoved        = "key.removed"
 	EventKeyRotated        = "key.rotated"
 	EventPointTagged       = "point.tagged"
+	// Application-consistent mode (BL-403): asked once, never resent.
+	EventMaintenanceDown = "maintenance.down"
+	EventMaintenanceUp   = "maintenance.up"
+	// EventRepositoryRotated ends a full rotation (BL-403).
+	EventRepositoryRotated = "repository.rotated"
 )
 
 // Statuses.
@@ -375,6 +443,8 @@ type RunFinished struct {
 	Destinations []DestResult `json:"destinations"`
 	KitHash      *string      `json:"kit_hash"`
 	Error        *Error       `json:"error"`
+	// Maintenance says how application-consistent mode went; nil without it (BL-403).
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 }
 
 type ItemResult struct {
@@ -389,6 +459,24 @@ type ItemResult struct {
 	Fallback    *string           `json:"fallback"`
 	StartedAt   time.Time         `json:"started_at"`
 	FinishedAt  time.Time         `json:"finished_at"`
+	Error       *Error            `json:"error"`
+	// Consistent is true for a database taken while the application was in maintenance mode (BL-403).
+	Consistent *bool `json:"consistent,omitempty"`
+	// ChangeFeed says how a bucket of the plan's change_feed was taken (BL-403).
+	ChangeFeed *FeedResult `json:"change_feed,omitempty"`
+	// Databases is set for an item with databases "all": one entry per
+	// logical database (BL-398).
+	Databases []DatabaseResult `json:"databases,omitempty"`
+}
+
+// DatabaseResult is one logical database of an item with databases "all".
+type DatabaseResult struct {
+	Name        string            `json:"name"`
+	Status      string            `json:"status"`
+	SnapshotIDs map[string]string `json:"snapshot_ids"`
+	BytesRead   int64             `json:"bytes_read"`
+	BytesAdded  int64             `json:"bytes_added"`
+	Fallback    *string           `json:"fallback"`
 	Error       *Error            `json:"error"`
 }
 
@@ -523,6 +611,10 @@ type Request struct {
 	RotateKey       *RotateKeyRequest       `json:"rotate_key,omitempty"`
 	// Pin is the body of both pin and unpin.
 	Pin *PointRequest `json:"pin,omitempty"`
+	// Rotate is the body of a full rotation (BL-403).
+	Rotate *RotateRequest `json:"rotate,omitempty"`
+	// RestoreTest is the body of a restore-test request (restoretest.go).
+	RestoreTest *RestoreTestRequest `json:"restore_test,omitempty"`
 }
 
 type Target struct {
@@ -555,6 +647,10 @@ type RestoreRequest struct {
 	// ran against.
 	Names    []string `json:"names,omitempty"`
 	Revision int      `json:"revision,omitempty"`
+	// Repository, when set, is read instead of the plan's destination (BL-401).
+	Repository *ForeignRepository `json:"repository,omitempty"`
+	// Database is the logical database of an item with databases "all" (BL-398).
+	Database string `json:"database,omitempty"`
 }
 
 type DumpRequest struct {
@@ -568,6 +664,10 @@ type DumpRequest struct {
 		Region    string    `json:"region,omitempty"`
 		ExpiresAt time.Time `json:"expires_at"`
 	} `json:"upload"`
+	// Repository, when set, is read instead of the plan's destination (BL-401).
+	Repository *ForeignRepository `json:"repository,omitempty"`
+	// Database is the logical database of an item with databases "all" (BL-398).
+	Database string `json:"database,omitempty"`
 }
 
 type TestDestinationRequest struct {
@@ -603,6 +703,8 @@ const (
 	RequestRotateKey       = "rotate-key"
 	RequestPin             = "pin"
 	RequestUnpin           = "unpin"
+	// RequestRotate copies every destination into a new repository with a new master key (BL-403).
+	RequestRotate = "rotate"
 )
 
 // MaintainRequests are the kinds `maintain --request <id>` runs: every
@@ -682,6 +784,22 @@ func ParseRequest(raw []byte, environment, kind string) (*Request, error) {
 		ok = r.RemoveKey != nil
 	case RequestRotateKey:
 		ok = r.RotateKey != nil
+	case RequestRotate:
+		ok = r.Rotate != nil && len(r.Rotate.Destinations) > 0
+		if ok {
+			for _, d := range r.Rotate.Destinations {
+				if !ids.IsULID(d.ID) || !validPrefix(d.Prefix) {
+					return &r, fmt.Errorf("request %s: destination %q with prefix %q", r.ID, d.ID, d.Prefix)
+				}
+			}
+		}
+	case RequestRestoreTest:
+		ok = r.RestoreTest != nil
+		if ok {
+			if err := checkRestoreTest(r.RestoreTest); err != nil {
+				return &r, fmt.Errorf("request %s: %w", r.ID, err)
+			}
+		}
 	case RequestPin, RequestUnpin:
 		p := r.Pin
 		ok = p != nil
@@ -794,10 +912,123 @@ type RecoveryConfig struct {
 	SecretsIncluded bool    `json:"secrets_included"`
 	GitSHA          *string `json:"git_sha"`
 	Image           *string `json:"image"`
+	// BuildContext describes the build context of the newest point (BL-401).
+	BuildContext *RecoveryBuildContext `json:"build_context,omitempty"`
+}
+
+// RecoveryBuildContext is the source archive of a release, a snapshot of its own.
+type RecoveryBuildContext struct {
+	GitSHA string   `json:"git_sha"`
+	Path   string   `json:"path"`
+	Tags   []string `json:"tags"`
+	Bytes  *int64   `json:"bytes,omitempty"`
 }
 
 type NotIncluded struct {
 	Name   string `json:"name"`
 	Kind   string `json:"kind,omitempty"`
 	Reason string `json:"reason"`
+}
+
+// ---- application-consistent mode (BL-403) ----
+
+// Consistent is plan.json's "consistent".
+type Consistent struct {
+	// Scope is "databases" (down for the databases) or "run" (down until after the buckets).
+	Scope      string `json:"scope"`
+	MaxSeconds int    `json:"max_seconds"`
+}
+
+// Maintenance is run.finished's "maintenance".
+type Maintenance struct {
+	// Status is "down", "refused" or "failed".
+	Status  string     `json:"status"`
+	Reason  string     `json:"reason,omitempty"`
+	DownAt  *time.Time `json:"down_at"`
+	UpAt    *time.Time `json:"up_at"`
+	Seconds int        `json:"seconds"`
+}
+
+// ---- full rotation (BL-403) ----
+
+// RotateRequest names the new prefix of every destination.
+type RotateRequest struct {
+	Destinations []RotateDestination `json:"destinations"`
+}
+
+type RotateDestination struct {
+	ID     string `json:"id"`
+	Prefix string `json:"prefix"`
+}
+
+// RepositoryRotated is the data of repository.rotated.
+type RepositoryRotated struct {
+	Request      string               `json:"request"`
+	Status       string               `json:"status"`
+	Revision     *int                 `json:"revision"`
+	Destinations []RotatedDestination `json:"destinations"`
+	// KeyIDs are the key files the new password got in the old repositories.
+	KeyIDs map[string]string `json:"key_ids"`
+	Error  *Error            `json:"error"`
+}
+
+type RotatedDestination struct {
+	ID              string  `json:"id"`
+	OldPrefix       string  `json:"old_prefix"`
+	NewPrefix       string  `json:"new_prefix"`
+	Status          string  `json:"status"`
+	RepositoryID    *string `json:"repository_id"`
+	RepositoryBytes *int64  `json:"repository_bytes"`
+	Snapshots       int     `json:"snapshots"`
+	Error           *Error  `json:"error"`
+}
+
+// validPrefix keeps a new prefix inside its bucket: letters, digits, dots,
+// dashes and underscores, never "." or "..".
+func validPrefix(p string) bool {
+	if p == "" || len(p) > 100 || p == "." || p == ".." {
+		return false
+	}
+	for _, c := range p {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- change feed (BL-403) ----
+
+// ChangeFeed is plan.json's "change_feed".
+type ChangeFeed struct {
+	// Items are the bucket items read through the change feed.
+	Items []string `json:"items"`
+	// FullWeekday is the day (0 Sunday, in the plan's timezone) every item is taken in full.
+	FullWeekday int `json:"full_weekday"`
+}
+
+// Has reports whether an item is read through the change feed.
+func (c *ChangeFeed) Has(item string) bool {
+	if c == nil {
+		return false
+	}
+	for _, id := range c.Items {
+		if id == item {
+			return true
+		}
+	}
+	return false
+}
+
+// FeedResult is an item result's "change_feed".
+type FeedResult struct {
+	// Mode is "full" (the whole bucket was read) or "feed" (only what the log names).
+	Mode string `json:"mode"`
+	// Reason says why a run read in full: reconcile, first, log_window, log_unreadable, unknown_key, off.
+	Reason string `json:"reason,omitempty"`
+	// Carried is true when nothing changed and the previous snapshot stands for this point.
+	Carried bool `json:"carried"`
+	// ShardsCarried counts the shards of a sharded bucket that nothing changed in.
+	ShardsCarried int `json:"shards_carried"`
+	Changes       int `json:"changes"`
 }

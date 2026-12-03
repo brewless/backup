@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "id": "01matq2r3s4t5v6w7x8y9z0a1b",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "kind": "restore-test",
+  "written_at": "2026-12-02T09:00:00Z",
+  "expires_at": "2026-12-02T10:00:00Z",
+  "restore_test": {
+    "point": "run:59ee2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "destination": "01m9a2b3c4d5e6f7g8h9j0k1m2",
+    "databases": [
+      {
+        "item": "01m50050fz9g3ap6az4zajqk2m",
+        "target": {
+          "id": "01matq2r3s4t5v6w7x8y9z0a1b",
+          "kind": "serverless_database",
+          "name": "brewless-restore-test-a1xnm9v2e1-x8y9z0a1b",
+          "region": "fr-par",
+          "external_id": "0d9e8f7a-1111-4222-8333-944455556666",
+          "database": "brewless-restore-test-a1xnm9v2e1-x8y9z0a1b",
+          "credentials": "iam"
+        },
+        "expect_tables": [
+          "migrations"
+        ],
+        "row_tolerance_percent": 10,
+        "row_minimum": 1000
+      }
+    ],
+    "buckets": [
+      {
+        "item": "01m50060fz9g3ap6az4zajqk2n",
+        "sample": 1000,
+        "max_object_bytes": 104857600
+      }
+    ]
+  }
+}

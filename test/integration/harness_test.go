@@ -178,17 +178,53 @@ type fakeAPI struct {
 	backups  map[string][]map[string]any
 	exportOK bool
 	files    map[string][]byte // download path → content
+	logs     []string          // Object Storage log lines Cockpit's Loki answers with (change feed)
+	// databases are Serverless SQL Databases by id: their endpoint, as the API names it.
+	databases map[string]string
+	// instanceDatabases are the logical databases of a Managed Database instance by id (BL-398).
+	instanceDatabases map[string][]string
 }
 
 func newAPI(t *testing.T) *fakeAPI {
-	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, exportOK: true}
+	a := &fakeAPI{secrets: map[string][][]byte{}, names: map[string]string{}, backups: map[string][]map[string]any{}, files: map[string][]byte{}, databases: map[string]string{}, instanceDatabases: map[string][]string{}, exportOK: true}
 	mux := http.NewServeMux()
-	// Listing secrets is refused, as Scaleway does under the runner's
-	// Secret Manager condition (a list names no secret; pilot, 2 December
-	// 2026): the runner must reach its key by id only.
+	// Cockpit: the logs data source and its Loki, for the change feed (BL-403).
+	mux.HandleFunc("/cockpit/v1/regions/{region}/data-sources", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"data_sources": []map[string]string{{"type": "logs", "url": a.URL + "/loki/" + r.PathValue("region")}}})
+	})
+	mux.HandleFunc("/loki/{region}/loki/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		values := [][2]string{}
+		for i, l := range a.logs {
+			values = append(values, [2]string{fmt.Sprint(time.Now().Add(-time.Minute).UnixNano() + int64(i)), l})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{map[string]any{"stream": map[string]string{}, "values": values}}}})
+	})
+	mux.HandleFunc("GET /rdb/v1/regions/{region}/instances/{id}/databases", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		names := a.instanceDatabases[r.PathValue("id")]
+		a.mu.Unlock()
+		rows := []map[string]any{}
+		for _, n := range names {
+			rows = append(rows, map[string]any{"name": n})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"databases": rows, "total_count": len(rows)})
+	})
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]any{"type": "permissions_denied", "message": "insufficient permissions"})
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		name := r.URL.Query().Get("name")
+		var list []map[string]string
+		// A secret made for one region (secretIn) is found only there; one made by secret() in every region.
+		id, ok := a.names[r.PathValue("region")+"|"+name]
+		if !ok {
+			id, ok = a.names[name]
+		}
+		if ok {
+			list = append(list, map[string]string{"id": id, "name": name})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"secrets": list})
 	})
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets/{id}/versions", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
@@ -256,6 +292,17 @@ func newAPI(t *testing.T) *fakeAPI {
 		a.mu.Unlock()
 		w.Write(b)
 	})
+	mux.HandleFunc("GET /serverless-sqldb/v1alpha1/regions/{region}/databases/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		ep, ok := a.databases[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"message":"not found","type":"not_found"}`)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": r.PathValue("id"), "status": "ready", "endpoint": ep})
+	})
 	mux.HandleFunc("/iam/v1alpha1/api-keys/{key}", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"access_key": r.PathValue("key"), "application_id": "11111111-1111-4111-8111-111111111111"})
 	})
@@ -273,6 +320,25 @@ func (a *fakeAPI) secret(name string, data []byte) string {
 		a.secrets[id] = [][]byte{data}
 	}
 	return id
+}
+
+// secretIn makes a secret that FindSecret finds in one region only.
+func (a *fakeAPI) secretIn(region, name string, data []byte) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := "0000" + randHex(14)
+	a.names[region+"|"+name] = id
+	if data != nil {
+		a.secrets[id] = [][]byte{data}
+	}
+	return id
+}
+
+// versions counts the versions of a secret.
+func (a *fakeAPI) versions(id string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.secrets[id])
 }
 
 func (a *fakeAPI) latest(id string) []byte {
@@ -478,7 +544,8 @@ func (e *env) request(kind string, body map[string]any) string {
 		req[k] = v
 	}
 	b, _ := json.Marshal(req)
-	if err := schematest.Validate("request", b); err != nil {
+	// MinIO speaks plain http; the schema asks https of an endpoint.
+	if err := schematest.Validate("request", []byte(strings.ReplaceAll(string(b), `"http://`, `"https://`))); err != nil {
 		e.t.Fatalf("test request invalid: %v\n%s", err, b)
 	}
 	admin(e.t).Put(context.Background(), e.state, e.id+"/requests/"+id+".json", b, nil)

@@ -173,6 +173,84 @@
           }
         }
       ]
+    },
+    "runner_key_mirror": {
+      "description": "v2 (BL-401). The region of the runner key's second copy, the primary repository's region: the runner writes the key to the secret of the same name and path there. Null or absent: no copy.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "region"
+          ],
+          "properties": {
+            "region": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "consistent": {
+      "description": "Application-consistent mode (BL-403). Absent or null: the runner takes the databases as they are. Present: the runner asks the control plane to put the application in maintenance mode before the first database and to bring it back after the last database (scope databases) or after the last bucket (scope run), and at the latest after max_seconds.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "scope",
+            "max_seconds"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "enum": [
+                "databases",
+                "run"
+              ]
+            },
+            "max_seconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 14400
+            }
+          }
+        }
+      ]
+    },
+    "change_feed": {
+      "description": "The change feed (BL-403): bucket items read through the Object Storage log in Cockpit. Absent or null: every bucket is read in full on every run.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "items",
+            "full_weekday"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ulid"
+              }
+            },
+            "full_weekday": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 6
+            }
+          }
+        }
+      ]
     }
   },
   "definitions": {
@@ -280,6 +358,19 @@
             "iam",
             "secret"
           ]
+        },
+        "databases": {
+          "const": "all",
+          "description": "Only for kind database (a Managed Database instance): back up every logical database on the instance, each as an export of its own. database stays the one the runner names the item by."
+        },
+        "exclude_databases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "With databases all: logical databases left out, besides the ones the runner always leaves out (rdb, _rdb, postgres, template0, template1)."
         }
       },
       "allOf": [
@@ -317,6 +408,20 @@
               "exclude",
               "shard"
             ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "databases"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "database"
+              }
+            }
           }
         }
       ]

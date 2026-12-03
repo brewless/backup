@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "event": "maintenance.down",
+  "environment": "01m4zwek75be66z5a1xnm9v2e1",
+  "run_id": "6a0f2b10-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+  "at": "2026-12-03T02:30:04Z",
+  "data": {"scope": "databases", "max_seconds": 1800}
+}

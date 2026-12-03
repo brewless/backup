@@ -26,7 +26,11 @@
         "key.handover",
         "key.removed",
         "key.rotated",
-        "point.tagged"
+        "point.tagged",
+        "restore.tested",
+        "maintenance.down",
+        "maintenance.up",
+        "repository.rotated"
       ]
     },
     "environment": {
@@ -164,6 +168,101 @@
         },
         "error": {
           "$ref": "#/definitions/error"
+        },
+        "databases": {
+          "type": "array",
+          "description": "Only for an item with databases all: one entry per logical database the runner exported or tried to.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "status",
+              "snapshot_ids",
+              "bytes_read",
+              "bytes_added",
+              "error"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "failed"
+                ]
+              },
+              "snapshot_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "bytes_read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bytes_added": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fallback": {
+                "enum": [
+                  null,
+                  "dump"
+                ]
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "consistent": {
+          "type": "boolean",
+          "description": "Taken while the application was in maintenance mode (BL-403); absent otherwise."
+        },
+        "change_feed": {
+          "description": "How a bucket of the plan's change_feed was taken (BL-403); absent otherwise.",
+          "type": "object",
+          "required": [
+            "mode",
+            "carried",
+            "shards_carried",
+            "changes"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "full",
+                "feed"
+              ]
+            },
+            "reason": {
+              "enum": [
+                "reconcile",
+                "first",
+                "log_window",
+                "log_unreadable",
+                "unknown_key",
+                "off"
+              ]
+            },
+            "carried": {
+              "type": "boolean"
+            },
+            "shards_carried": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "changes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },
@@ -221,6 +320,53 @@
         },
         "error": {
           "$ref": "#/definitions/error"
+        }
+      }
+    },
+    "maintenance": {
+      "type": "object",
+      "required": [
+        "status",
+        "down_at",
+        "up_at",
+        "seconds"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "down",
+            "refused",
+            "failed"
+          ],
+          "description": "down: the application was in maintenance mode; refused: the control plane said no; failed: no answer"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "down_at": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/time"
+            }
+          ]
+        },
+        "up_at": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/time"
+            }
+          ]
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
@@ -315,6 +461,16 @@
               },
               "error": {
                 "$ref": "#/definitions/error"
+              },
+              "maintenance": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/definitions/maintenance"
+                  }
+                ]
               }
             }
           }
@@ -698,6 +854,329 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "restore.tested"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "status",
+              "point",
+              "destination",
+              "items",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "partial",
+                  "failed"
+                ]
+              },
+              "point": {
+                "type": "string",
+                "pattern": "^run:.+"
+              },
+              "destination": {
+                "$ref": "#/definitions/ulid"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "name",
+                    "status",
+                    "checks",
+                    "bytes",
+                    "objects",
+                    "seconds",
+                    "error"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "$ref": "#/definitions/ulid"
+                    },
+                    "kind": {
+                      "enum": [
+                        "serverless_database",
+                        "database",
+                        "bucket"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "passed",
+                        "failed",
+                        "skipped"
+                      ]
+                    },
+                    "checks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "status",
+                          "expected",
+                          "actual"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "enum": [
+                              "restore",
+                              "tables",
+                              "rows",
+                              "extensions",
+                              "sample"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "passed",
+                              "failed",
+                              "skipped"
+                            ]
+                          },
+                          "expected": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "actual": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0
+                          },
+                          "tables": {
+                            "type": "array",
+                            "maxItems": 10,
+                            "items": {
+                              "type": "string",
+                              "maxLength": 128
+                            }
+                          },
+                          "reason": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9_]{1,64}$"
+                          }
+                        }
+                      }
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "objects": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "seconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "error": {
+                      "$ref": "#/definitions/error"
+                    }
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/definitions/error"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "maintenance.down"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "scope",
+              "max_seconds"
+            ],
+            "properties": {
+              "scope": {
+                "enum": [
+                  "databases",
+                  "run"
+                ]
+              },
+              "max_seconds": {
+                "type": "integer",
+                "minimum": 60
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "maintenance.up"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "enum": [
+                  "done",
+                  "max_seconds",
+                  "failed"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "repository.rotated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "request",
+              "status",
+              "revision",
+              "destinations",
+              "key_ids",
+              "error"
+            ],
+            "properties": {
+              "request": {
+                "$ref": "#/definitions/ulid"
+              },
+              "status": {
+                "enum": [
+                  "successful",
+                  "failed"
+                ]
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "destinations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "old_prefix",
+                    "new_prefix",
+                    "status",
+                    "repository_id",
+                    "repository_bytes",
+                    "snapshots",
+                    "error"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/definitions/ulid"
+                    },
+                    "old_prefix": {
+                      "type": "string"
+                    },
+                    "new_prefix": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "successful",
+                        "failed",
+                        "skipped"
+                      ]
+                    },
+                    "repository_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "repository_bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "snapshots": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "error": {
+                      "$ref": "#/definitions/error"
+                    }
+                  }
+                }
+              },
+              "key_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              },
+              "error": {
+                "$ref": "#/definitions/error"
               }
             }
           }

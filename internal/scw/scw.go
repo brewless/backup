@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -176,6 +177,29 @@ func (c *Client) ManagedBackup(ctx context.Context, region, backupID string) (*B
 	return &b, err
 }
 
+// ManagedDatabases lists the names of an instance's logical databases (BL-398).
+func (c *Client) ManagedDatabases(ctx context.Context, region, instanceID string) ([]string, error) {
+	var names []string
+	for page := 1; page <= 50; page++ {
+		var r struct {
+			Databases []struct {
+				Name string `json:"name"`
+			} `json:"databases"`
+		}
+		q := url.Values{"page": {strconv.Itoa(page)}, "page_size": {"100"}}
+		if err := c.do(ctx, "GET", "/rdb/v1/regions/"+region+"/instances/"+instanceID+"/databases", q, nil, &r); err != nil {
+			return nil, err
+		}
+		for _, d := range r.Databases {
+			names = append(names, d.Name)
+		}
+		if len(r.Databases) < 100 {
+			break
+		}
+	}
+	return names, nil
+}
+
 // Instance is the part of a Managed Database instance we need.
 type Instance struct {
 	ID        string `json:"id"`
@@ -237,6 +261,36 @@ func (c *Client) Principal(ctx context.Context, accessKey string) (string, error
 }
 
 // ---- Secret Manager (v1beta1) ----
+
+// Secret is a Secret Manager secret as a list returns it.
+type Secret struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ProjectID string `json:"project_id"`
+}
+
+// FindSecret looks a secret up by name in a project. Only the runner key's
+// second copy uses it (keymirror.go): the contract names that secret by
+// name and region, not by id. The runner key itself is reached only by
+// BB_RUNNER_KEY_SECRET_ID.
+func (c *Client) FindSecret(ctx context.Context, region, projectID, name string) (*Secret, error) {
+	var r struct {
+		Secrets []Secret `json:"secrets"`
+	}
+	q := url.Values{"name": {name}}
+	if projectID != "" {
+		q.Set("project_id", projectID)
+	}
+	if err := c.do(ctx, "GET", "/secret-manager/v1beta1/regions/"+region+"/secrets", q, nil, &r); err != nil {
+		return nil, err
+	}
+	for _, s := range r.Secrets {
+		if s.Name == name {
+			return &s, nil
+		}
+	}
+	return nil, &Error{Status: 404, Message: "secret " + name + " not found"}
+}
 
 // AccessSecret reads a revision ("latest" or a number) of a secret.
 func (c *Client) AccessSecret(ctx context.Context, region, secretID, revision string) ([]byte, error) {

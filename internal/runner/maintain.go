@@ -175,12 +175,13 @@ func (r *Runner) cleanItems(ctx context.Context) (map[string]map[string]bool, er
 		}
 		for _, it := range fin.Items {
 			for _, d := range r.Plan.Destinations {
-				k := d.ID + "/" + it.ID
+				key := itemKey(it.ID, it.Kind)
+				k := d.ID + "/" + key
 				if seen[k] {
 					continue
 				}
 				seen[k] = true
-				out[d.ID][it.ID] = it.Status == contract.StatusSuccessful && it.SnapshotIDs[d.ID] != "" && checked[d.ID]
+				out[d.ID][key] = it.Status == contract.StatusSuccessful && it.SnapshotIDs[d.ID] != "" && checked[d.ID]
 			}
 		}
 	}
@@ -202,15 +203,27 @@ func (r *Runner) forget(ctx context.Context, repo *restic.Repo, pol contract.Ret
 			continue
 		}
 		item, ok := s.Tag("item")
-		if !ok || !allow(item) {
+		kind, _ := s.Tag("kind")
+		if !ok || !allow(itemKey(item, kind)) {
 			continue
 		}
 		sel := []string{"env:" + r.Env.Environment, "item:" + item}
+		// The configuration and the build context share the environment's
+		// ULID as item, and restic cannot leave a tag out of a selection:
+		// the kind keeps the configuration's group from taking in the
+		// build context's snapshots (BL-401). Every other item has one kind.
+		if kind != "" {
+			sel = append(sel, "kind:"+kind)
+		}
 		if sh, ok := s.Tag("shard"); ok {
 			sel = append(sel, bucket.ShardTag(sh))
 		}
 		if part, ok := s.Tag("part"); ok {
 			sel = append(sel, "part:"+part)
+		}
+		// One database of an item with databases "all" keeps its own history (BL-398).
+		if name, ok := s.Tag("db"); ok {
+			sel = append(sel, "db:"+name)
 		}
 		groups[strings.Join(sel, ",")] = sel
 	}
@@ -218,7 +231,7 @@ func (r *Runner) forget(ctx context.Context, repo *restic.Repo, pol contract.Ret
 	total := 0
 	var errs []error
 	for _, k := range sortedKeys(groups) {
-		n, err := repo.Forget(ctx, groups[k], policy)
+		n, err := repo.Forget(ctx, groups[k], r.feedPolicy(groups[k], policy))
 		total += n
 		if err != nil {
 			errs = append(errs, err)

@@ -26,6 +26,7 @@ All snapshots have host `brewless-backup` and these tags: `bb`, `env:<environmen
 | --- | --- | --- |
 | Database, data | `/db/<name>.sql` (plain SQL) | `kind:database`, `part:data` |
 | Database, meta | `/db/<name>.meta.json` | `kind:database`, `part:meta` |
+| One database of an instance with `databases: "all"` (BL-398) | `/db/<name>/<database>.sql` and `.meta.json` | as above, plus `db:<database>` |
 | Bucket | `/buckets/<name>/<key>` for every object, `/manifest/<name>.jsonl` | `kind:bucket` |
 | Bucket, sharded | root shard: top-level objects and the manifest; one snapshot per top-level prefix `/buckets/<name>/<prefix>/…` | `shard:/`, `shard:<prefix>/` (a comma in a prefix is written `%2C`) |
 | Configuration | `/config/env-snapshot.json`, `/config/env.dotenv` (when secrets are included) | `kind:config`, `item:<environment ULID>` |

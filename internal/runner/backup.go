@@ -119,6 +119,7 @@ func (r *Runner) Backup(ctx context.Context) int {
 	if err := r.ensureRunnerKey(ctx); err != nil {
 		return failRun(contract.ErrSecretMissing, err)
 	}
+	r.mirrorRunnerKey(ctx)
 	repo, err := r.ensureRepo(ctx, primary, nil)
 	if err != nil {
 		code := classifyDest(err, contract.ErrDestinationUnreachable)
@@ -146,7 +147,7 @@ func (r *Runner) Backup(ctx context.Context) int {
 	sort.SliceStable(ordered, func(i, j int) bool { return rank(ordered[i]) < rank(ordered[j]) })
 	metas := map[string]kit.DBMeta{}
 	var snaps []string
-	bytesAdded := int64(0)
+	bytesAdded, buildBytes := int64(0), int64(0)
 	for _, it := range ordered {
 		if r.PastDeadline() {
 			res := newResult(it, r.now())
@@ -154,12 +155,15 @@ func (r *Runner) Backup(ctx context.Context) int {
 			fin.Items = append(fin.Items, res)
 			continue
 		}
+		// Application-consistent mode (consistent.go): down before the first database, up when its scope ends.
+		it = r.consistentStep(ctx, it, &fin)
 		r.SetItem(it.Name)
 		r.writeStatus(ctx)
 		r.log().Info("item started", "item", it.Name, "kind", it.Kind)
 		var o itemOutcome
 		if it.IsDatabase() {
 			o = r.backupDatabase(ctx, repo, primary.ID, it)
+			r.consistentResult(&o.result)
 		} else {
 			o = r.backupBucket(ctx, repo, primary.ID, it)
 		}
@@ -171,6 +175,7 @@ func (r *Runner) Backup(ctx context.Context) int {
 		logItem(r, o.result)
 		fin.Items = append(fin.Items, o.result)
 	}
+	r.consistentStep(ctx, contract.Item{}, &fin)
 	if !r.PastDeadline() {
 		r.SetItem("configuration")
 		o := r.backupConfig(ctx, repo, primary.ID, envRaw, envSnap)
@@ -182,6 +187,23 @@ func (r *Runner) Backup(ctx context.Context) int {
 		fin.Items = append(fin.Items, contract.ItemResult{ID: r.Env.Environment, Kind: contract.KindConfig, Name: "configuration",
 			Status: contract.StatusSkipped, SnapshotIDs: map[string]string{}, StartedAt: r.now(), FinishedAt: r.now(),
 			Error: &contract.Error{Code: contract.ErrDeadline, Message: "the run's deadline passed before the configuration"}})
+	}
+	// The build context after the configuration (BL-401).
+	if p.BuildContext != nil {
+		if r.PastDeadline() {
+			fin.Items = append(fin.Items, r.buildSkipped())
+		} else {
+			r.SetItem("build")
+			r.writeStatus(ctx)
+			o := r.backupBuild(ctx, repo, primary.ID, p.BuildContext)
+			if o.result.Status == contract.StatusSuccessful {
+				buildBytes = o.result.BytesRead
+			}
+			snaps = append(snaps, o.snaps...)
+			bytesAdded += o.result.BytesAdded
+			logItem(r, o.result)
+			fin.Items = append(fin.Items, o.result)
+		}
 	}
 	r.SetItem("")
 
@@ -271,7 +293,7 @@ func (r *Runner) Backup(ctx context.Context) int {
 	// The Recovery Kit on every destination after a run that stored a checked point.
 	if pres.Checked {
 		r.SetItem("recovery kit")
-		if h, err := r.writeKit(ctx, repo, envSnap, metas, dests, fin.Destinations); err != nil {
+		if h, err := r.writeKit(ctx, repo, envSnap, metas, buildBytes, dests, fin.Destinations); err != nil {
 			r.log().Warn("Recovery Kit not written everywhere", "error", scrub.Default.String(err.Error()))
 			if h != "" {
 				fin.KitHash = &h
@@ -343,13 +365,23 @@ func (r *Runner) missingFromRun(ctx context.Context, repo *restic.Repo, items []
 	}
 	var missing []string
 	for _, it := range items {
-		if it.Status != contract.StatusSuccessful {
+		if it.Status != contract.StatusSuccessful || isCarried(it) {
 			continue
 		}
 		parts := have[it.ID]
 		switch {
 		case parts == nil:
 			missing = append(missing, it.Name)
+		// The configuration and the build context share the environment's
+		// ULID as item; the part tells them apart (BL-401).
+		case it.Kind == contract.KindConfig:
+			if !parts[""] {
+				missing = append(missing, it.Name)
+			}
+		case it.Kind == contract.KindBuild:
+			if !parts["build"] {
+				missing = append(missing, it.Name)
+			}
 		case it.Kind == contract.KindServerlessDatabase || it.Kind == contract.KindDatabase:
 			if !parts["data"] || !parts["meta"] {
 				missing = append(missing, it.Name)
@@ -445,7 +477,7 @@ func Tools(ctx context.Context) map[string]string {
 
 // writeKit builds the kit from the primary and writes it to every
 // destination and the state bucket. It returns the kit hash.
-func (r *Runner) writeKit(ctx context.Context, primaryRepo *restic.Repo, envSnap *contract.EnvSnapshot, metas map[string]kit.DBMeta, dests map[string]*contract.DestStatus, results []contract.DestResult) (string, error) {
+func (r *Runner) writeKit(ctx context.Context, primaryRepo *restic.Repo, envSnap *contract.EnvSnapshot, metas map[string]kit.DBMeta, buildBytes int64, dests map[string]*contract.DestStatus, results []contract.DestResult) (string, error) {
 	// Only destinations this run could reach get the kit; a refused or
 	// unreachable one would only add restic's long retries.
 	reached := map[string]bool{}
@@ -481,7 +513,7 @@ func (r *Runner) writeKit(ctx context.Context, primaryRepo *restic.Repo, envSnap
 		}
 	}
 	rec := kit.Build(kit.Input{Plan: r.Plan, EnvSnapshot: envSnap, Repositories: repos, Snapshots: snaps, Metas: metas,
-		Tools: Tools(ctx), Now: r.Now(), Previous: prev})
+		Tools: Tools(ctx), Now: r.Now(), Previous: prev, BuildBytes: buildBytes})
 	raw, hash := kit.JSON(rec)
 	var errs []error
 	for i, d := range r.Plan.Destinations {
