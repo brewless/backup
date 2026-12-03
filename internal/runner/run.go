@@ -1241,9 +1241,6 @@ func SelfTest(ctx context.Context, workDir string) []string {
 			problems = append(problems, t+" is missing")
 		}
 	}
-	if err := rclone.FUSEAvailable(); err != nil {
-		problems = append(problems, err.Error())
-	}
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		problems = append(problems, "work directory: "+err.Error())
 	} else if f, err := os.CreateTemp(workDir, "selftest"); err != nil {
@@ -1251,6 +1248,10 @@ func SelfTest(ctx context.Context, workDir string) []string {
 	} else {
 		f.Close()
 		os.Remove(f.Name())
+		// The bucket adapter's mount, as the user the runner runs as.
+		if err := rclone.ProbeMount(ctx, workDir); err != nil {
+			problems = append(problems, fmt.Sprintf("FUSE mount as uid %d: %s", os.Getuid(), err))
+		}
 	}
 	return problems
 }

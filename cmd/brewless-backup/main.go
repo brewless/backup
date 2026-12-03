@@ -95,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 			}
 			return exitcode.Failed
 		}
-		logx.L().Info("selftest passed", "runner", version.Version)
+		logx.L().Info("selftest passed", "runner", version.Version, "uid", os.Getuid(), "fuse_mount", "ok")
 		return 0
 	case "backup", "maintain", "run":
 		return command(ctx, cmd, rest, stderr)

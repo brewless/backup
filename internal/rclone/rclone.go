@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -113,21 +115,61 @@ func FUSEAvailable() error {
 // LastModified as mtime, and waits until it is up. filters are rclone
 // filter flags (--exclude …).
 func MountReadOnly(ctx context.Context, r Remote, bucket, dir string, filters []string) (*Mount, error) {
+	args := []string{"--use-server-modtime", "--no-checksum", "--s3-no-head-object"}
+	return mount(ctx, r.Path(bucket, ""), dir, append(baseEnv(), r.Env()...), append(args, filters...))
+}
+
+// ProbeMount mounts a local directory read-only through FUSE, as the user
+// the runner runs as, and reads a file back: the bucket adapter's mount,
+// without a bucket. The pilot's first bucket item failed where a probe as
+// root had passed (3 December 2026), so the selftest tries the real thing.
+func ProbeMount(ctx context.Context, workDir string) error {
+	src, err := os.MkdirTemp(workDir, "fuse-probe-src")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(src)
+	const want = "brewless-backup FUSE probe"
+	if err := os.WriteFile(filepath.Join(src, "probe.txt"), []byte(want), 0o600); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(workDir, "fuse-probe-mnt")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dir)
+	m, err := mount(ctx, src, dir, baseEnv(), nil)
+	if err != nil {
+		return err
+	}
+	defer m.Close()
+	got, err := os.ReadFile(filepath.Join(dir, "probe.txt"))
+	if err != nil {
+		return fmt.Errorf("reading through the mount: %w", err)
+	}
+	if string(got) != want {
+		return errors.New("reading through the mount gave other bytes")
+	}
+	return nil
+}
+
+func mount(ctx context.Context, source, dir string, env, extra []string) (*Mount, error) {
 	if err := FUSEAvailable(); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	args := []string{"mount", r.Path(bucket, ""), dir,
-		"--read-only", "--vfs-cache-mode", "off", "--use-server-modtime",
-		"--dir-cache-time", DirCacheTime, "--attr-timeout", DirCacheTime, "--no-checksum",
-		"--s3-no-head-object", "--log-level", "NOTICE", "--use-json-log"}
-	args = append(args, filters...)
+	args := []string{"mount", source, dir,
+		"--read-only", "--vfs-cache-mode", "off",
+		"--dir-cache-time", DirCacheTime, "--attr-timeout", DirCacheTime,
+		"--log-level", "NOTICE", "--use-json-log"}
+	args = append(args, extra...)
 	cmd := exec.Command(Bin, args...)
-	cmd.Env = append(baseEnv(), r.Env()...)
+	cmd.Env = env
 	tw := logx.Tool("rclone")
-	cmd.Stderr = tw
+	last := &tail{}
+	cmd.Stderr = io.MultiWriter(tw, last)
 	cmd.Stdout = tw
 	before, err := os.Stat(dir)
 	if err != nil {
@@ -144,6 +186,9 @@ func MountReadOnly(ctx context.Context, r Remote, bucket, dir string, filters []
 		select {
 		case err := <-exited:
 			tw.Close()
+			if out := last.String(); out != "" {
+				return nil, fmt.Errorf("rclone mount exited: %w: %s", err, out)
+			}
 			return nil, fmt.Errorf("rclone mount exited: %w", err)
 		case <-ctx.Done():
 			m.Close()
@@ -155,6 +200,9 @@ func MountReadOnly(ctx context.Context, r Remote, bucket, dir string, filters []
 		}
 	}
 	m.Close()
+	if out := last.String(); out != "" {
+		return nil, fmt.Errorf("rclone mount did not come up within 60 s: %s", out)
+	}
 	return nil, errors.New("rclone mount did not come up within 60 s")
 }
 
