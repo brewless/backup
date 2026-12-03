@@ -80,9 +80,9 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/var/lib/brewless-backup \
     TMPDIR=/var/lib/brewless-backup/tmp
 RUN mkdir -p /var/lib/brewless-backup/tmp
-# The runner runs as root. The bucket adapter's `rclone mount` failed in a
-# Serverless Job as a non-root user, where the FUSE probe as root passed
-# (pilot, 3 December 2026). The job is the only process in its container,
+# The runner runs as root, as the FUSE probe did (pilot, 3 December 2026).
+# The mount also needs CAP_SYS_ADMIN, as root too: rclone goes through
+# fusermount3, which the kernel refuses without it. The job is the only process in its container,
 # sees only the secrets and buckets its identity is given, and never runs
 # customer code; root inside it widens nothing outside the container.
 WORKDIR /var/lib/brewless-backup

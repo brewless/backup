@@ -18,6 +18,7 @@ import (
 	"github.com/brewless/backup/internal/db"
 	"github.com/brewless/backup/internal/exitcode"
 	"github.com/brewless/backup/internal/logx"
+	"github.com/brewless/backup/internal/rclone"
 	"github.com/brewless/backup/internal/recovertool"
 	"github.com/brewless/backup/internal/runner"
 	"github.com/brewless/backup/internal/scrub"
@@ -95,7 +96,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 			}
 			return exitcode.Failed
 		}
-		logx.L().Info("selftest passed", "runner", version.Version, "uid", os.Getuid(), "fuse_mount", "ok")
+		logx.L().Info("selftest passed", "runner", version.Version, "fuse_mount", "ok", "fuse", rclone.FUSEContext())
 		return 0
 	case "backup", "maintain", "run":
 		return command(ctx, cmd, rest, stderr)

@@ -1250,7 +1250,11 @@ func SelfTest(ctx context.Context, workDir string) []string {
 		os.Remove(f.Name())
 		// The bucket adapter's mount, as the user the runner runs as.
 		if err := rclone.ProbeMount(ctx, workDir); err != nil {
-			problems = append(problems, fmt.Sprintf("FUSE mount as uid %d: %s", os.Getuid(), err))
+			msg := fmt.Sprintf("FUSE mount as uid %d: %s", os.Getuid(), err)
+			if !strings.Contains(msg, "CAP_SYS_ADMIN") {
+				msg += " (" + rclone.FUSEContext() + ")"
+			}
+			problems = append(problems, msg)
 		}
 	}
 	return problems

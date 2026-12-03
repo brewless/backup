@@ -186,7 +186,12 @@ func mount(ctx context.Context, source, dir string, env, extra []string) (*Mount
 		select {
 		case err := <-exited:
 			tw.Close()
-			if out := last.String(); out != "" {
+			out := last.String()
+			if why := notPermitted(out); why != "" {
+				logx.L().Error("FUSE mount refused", "why", why)
+				return nil, fmt.Errorf("rclone mount exited: %w: %s; %s", err, why, out)
+			}
+			if out != "" {
 				return nil, fmt.Errorf("rclone mount exited: %w: %s", err, out)
 			}
 			return nil, fmt.Errorf("rclone mount exited: %w", err)
