@@ -16,7 +16,8 @@ import (
 // that region, and with it every repository. With runner_key_mirror in the
 // plan, backup keeps the same key in a secret of the same name and path in
 // the mirror region (the primary repository's), made empty by the control
-// plane. It never makes that secret, and never deletes a version.
+// plane. It reaches that secret only by the id in the plan, never makes it,
+// and never deletes a version.
 
 // mirrorRunnerKey writes the runner key to the mirror when the copy there
 // is blank or another key. A failure is logged, not fatal: the backup itself
@@ -26,23 +27,25 @@ func (r *Runner) mirrorRunnerKey(ctx context.Context) {
 	if m == nil || m.Region == "" || r.Env.RepositoryPassword == "" {
 		return
 	}
-	if err := r.writeMirror(ctx, m.Region); err != nil {
+	if m.Secret == "" {
+		r.log().Warn("runner key not mirrored: the plan names no secret id for the copy", "region", m.Region)
+		return
+	}
+	if err := r.writeMirror(ctx, m.Region, m.Secret); err != nil {
 		r.log().Warn("runner key not mirrored", "region", m.Region, "error", scrub.Default.String(err.Error()))
 	}
 }
 
-func (r *Runner) writeMirror(ctx context.Context, region string) error {
+// writeMirror reaches the copy only by its id (runner_key_mirror.secret);
+// like the runner key itself, it never lists or searches secrets.
+func (r *Runner) writeMirror(ctx context.Context, region, secretID string) error {
 	if region == r.Env.Region {
 		return nil
 	}
-	secret, err := r.API.FindSecret(ctx, region, r.Env.ProjectID, r.RunnerKeySecret())
-	if err != nil {
-		return fmt.Errorf("finding the mirror secret %s in %s: %w", r.RunnerKeySecret(), region, err)
-	}
-	if data, err := r.API.AccessSecret(ctx, region, secret.ID, "latest"); err == nil && strings.TrimSpace(string(data)) == r.Env.RepositoryPassword {
+	if data, err := r.API.AccessSecret(ctx, region, secretID, "latest"); err == nil && strings.TrimSpace(string(data)) == r.Env.RepositoryPassword {
 		return nil
 	}
-	if _, err := r.API.CreateSecretVersion(ctx, region, secret.ID, []byte(r.Env.RepositoryPassword)); err != nil {
+	if _, err := r.API.CreateSecretVersion(ctx, region, secretID, []byte(r.Env.RepositoryPassword)); err != nil {
 		return fmt.Errorf("writing the mirror in %s: %w", region, err)
 	}
 	r.log().Info("runner key mirrored", "region", region, "secret", r.RunnerKeySecret())

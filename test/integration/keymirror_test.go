@@ -20,7 +20,7 @@ func TestRunnerKeyMirror(t *testing.T) {
 	sha := "abcdef1234567"
 	archive := old.release(src, sha, 256<<10)
 	mirror := old.api.secretIn("nl-ams", "brewless-backup-app-production", []byte("\n"))
-	old.plan.RunnerKeyMirror = &contract.KeyMirror{Region: "nl-ams"}
+	old.plan.RunnerKeyMirror = &contract.KeyMirror{Region: "nl-ams", Secret: mirror}
 	old.writePlan()
 
 	for i := 0; i < 2; i++ {

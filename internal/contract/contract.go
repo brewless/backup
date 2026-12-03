@@ -77,10 +77,12 @@ type Plan struct {
 	ChangeFeed *ChangeFeed `json:"change_feed,omitempty"`
 }
 
-// KeyMirror names the region of the runner key's second copy. The secret
-// has the runner key's own name and path there.
+// KeyMirror names the runner key's second copy: its region and the id of
+// its secret there (same name and path as the runner key). The runner
+// reaches it only by that id.
 type KeyMirror struct {
 	Region string `json:"region"`
+	Secret string `json:"secret"`
 }
 
 // ForeignRepository is a repository of another environment that a request

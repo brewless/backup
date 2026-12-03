@@ -211,20 +211,12 @@ func newAPI(t *testing.T) *fakeAPI {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"databases": rows, "total_count": len(rows)})
 	})
+	// Listing secrets is refused, as Scaleway does under the runner's
+	// Secret Manager condition (a list names no secret; pilot, 2 December
+	// 2026): the runner reaches its key and the key's copy by id only.
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets", func(w http.ResponseWriter, r *http.Request) {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		name := r.URL.Query().Get("name")
-		var list []map[string]string
-		// A secret made for one region (secretIn) is found only there; one made by secret() in every region.
-		id, ok := a.names[r.PathValue("region")+"|"+name]
-		if !ok {
-			id, ok = a.names[name]
-		}
-		if ok {
-			list = append(list, map[string]string{"id": id, "name": name})
-		}
-		json.NewEncoder(w).Encode(map[string]any{"secrets": list})
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]any{"type": "permissions_denied", "message": "insufficient permissions"})
 	})
 	mux.HandleFunc("/secret-manager/v1beta1/regions/{region}/secrets/{id}/versions", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
