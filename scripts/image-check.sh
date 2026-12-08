@@ -18,4 +18,6 @@ for i in 1 2 3 4 5; do
   [ "$ms" -gt "$worst" ] && worst=$ms
 done
 [ "$worst" -lt 5000 ] || { echo "start-up took ${worst} ms" >&2; exit 1; }
-$C run --rm --device /dev/fuse --cap-add SYS_ADMIN "$img" selftest --offline
+# GitHub's runners confine containers with AppArmor, which refuses a FUSE
+# mount even with /dev/fuse and CAP_SYS_ADMIN; the Instance runs unconfined.
+$C run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined "$img" selftest --offline
