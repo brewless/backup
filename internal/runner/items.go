@@ -268,25 +268,15 @@ func (r *Runner) nativeExport(ctx context.Context, repo *restic.Repo, it contrac
 	if err != nil {
 		return restic.Summary{}, nil, false, fmt.Errorf("listing native backups: %w", err)
 	}
-	var newest *scw.Backup
-	for i := range backups {
-		b := backups[i]
-		if b.Status != "ready" {
-			continue
-		}
-		if !serverless && b.DatabaseName != "" && b.DatabaseName != it.Database {
-			continue
-		}
-		if newest == nil || b.CreatedAt.After(newest.CreatedAt) {
-			newest = &b
-		}
-	}
-	if newest == nil || r.Now().Sub(newest.CreatedAt) > NativeMaxAge {
+	newest, url := pickNativeBackup(backups, serverless, it.Database, r.Now())
+	if newest == nil {
 		return restic.Summary{}, nil, true, nil
 	}
-	url, err := r.exportURL(ctx, serverless, it.Region, newest.ID)
-	if err != nil {
-		return restic.Summary{}, nil, false, err
+	if url == "" {
+		url, err = r.exportURL(ctx, serverless, it.Region, newest.ID)
+		if err != nil {
+			return restic.Summary{}, nil, false, err
+		}
 	}
 	scrub.Default.Add(url)
 
@@ -316,6 +306,38 @@ func (r *Runner) nativeExport(ctx context.Context, repo *restic.Repo, it contrac
 		meta.Tool = "pg_restore " + v
 	}
 	return sum, meta, false, nil
+}
+
+// LinkMargin: a download link that ends sooner than this is prepared again.
+const LinkMargin = 10 * time.Minute
+
+// pickNativeBackup chooses the native backup to export: the newest ready one
+// no older than NativeMaxAge, but one whose download link is prepared already
+// over a newer one without. Brewless prepares that link before a run of a
+// Managed Database (BL-543), because Scaleway refuses the export itself to
+// the runner's read-only role; the link is then all the runner needs.
+func pickNativeBackup(backups []scw.Backup, serverless bool, database string, now time.Time) (*scw.Backup, string) {
+	var newest, linked *scw.Backup
+	for i := range backups {
+		b := &backups[i]
+		if b.Status != "ready" || now.Sub(b.CreatedAt) > NativeMaxAge {
+			continue
+		}
+		if !serverless && b.DatabaseName != "" && b.DatabaseName != database {
+			continue
+		}
+		if newest == nil || b.CreatedAt.After(newest.CreatedAt) {
+			newest = b
+		}
+		if b.DownloadURL != nil && *b.DownloadURL != "" && b.DownloadURLExpiresAt != nil && b.DownloadURLExpiresAt.After(now.Add(LinkMargin)) &&
+			(linked == nil || b.CreatedAt.After(linked.CreatedAt)) {
+			linked = b
+		}
+	}
+	if linked != nil {
+		return linked, *linked.DownloadURL
+	}
+	return newest, ""
 }
 
 func (r *Runner) exportURL(ctx context.Context, serverless bool, region, backupID string) (string, error) {

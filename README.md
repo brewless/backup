@@ -63,7 +63,7 @@ Runs of one environment never overlap: `status.json` names the running run, with
 
 ### Databases
 
-- **Native export** (Serverless SQL, Managed Database). The provider's newest backup is downloaded as a stream and converted with `pg_restore -f -` to plain SQL, which goes straight into `restic backup --stdin-from-command`. Nothing is written to disk and the database is not woken. If the newest native backup is older than 26 hours, the runner falls back to a direct dump and says so in the report.
+- **Native export** (Serverless SQL, Managed Database). The provider's newest backup is downloaded as a stream and converted with `pg_restore -f -` to plain SQL, which goes straight into `restic backup --stdin-from-command`. Nothing is written to disk and the database is not woken. If the newest native backup is older than 26 hours, the runner falls back to a direct dump and says so in the report. A backup whose download link is already prepared (Brewless prepares one before each run of a Managed Database, because Scaleway refuses the export itself to a read-only role) is downloaded from that link without asking for a new one.
 - **Direct dump**: `pg_dump -Fp` (PostgreSQL 15–18, client 18) or `mariadb-dump --single-transaction --routines --triggers --events`. Serverless SQL signs in through IAM. A Managed Database uses a read-only `brewless_backup` user whose `{"user","password"}` is mounted at `/secrets/db/<item ULID>`.
 - Every dump gets `db/<name>.meta.json` beside it, in a second snapshot: version, extensions, encoding, schemas, roles and grants (never passwords), and row estimates.
 - Plain SQL deduplicates: restic compresses (zstd) and stores only the chunks that changed.
