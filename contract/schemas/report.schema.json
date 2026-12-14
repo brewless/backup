@@ -691,7 +691,10 @@
                 "minLength": 100
               },
               "algorithm": {
-                "const": "RSA-OAEP-256"
+                "enum": [
+                  "HPKE-MLKEM768X25519",
+                  "RSA-OAEP-256"
+                ]
               },
               "key_ids": {
                 "type": "object",

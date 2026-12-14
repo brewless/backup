@@ -693,7 +693,10 @@ type TestDestinationRequest struct {
 }
 
 type RecoveryKeyRequest struct {
-	PublicKey string   `json:"public_key"`
+	PublicKey string `json:"public_key"`
+	// Algorithm is "HPKE-MLKEM768X25519" or "RSA-OAEP-256"; empty means
+	// RSA-OAEP-256, as a control plane from before the hybrid KEM asks.
+	Algorithm string   `json:"algorithm,omitempty"`
 	Replaces  []string `json:"replaces"`
 }
 

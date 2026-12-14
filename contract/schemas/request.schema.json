@@ -247,6 +247,12 @@
           "contentEncoding": "base64",
           "minLength": 300
         },
+        "algorithm": {
+          "enum": [
+            "HPKE-MLKEM768X25519",
+            "RSA-OAEP-256"
+          ]
+        },
         "replaces": {
           "type": "array",
           "items": {
