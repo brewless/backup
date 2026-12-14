@@ -1042,7 +1042,11 @@ func Probe(ctx context.Context, c *s3.Client, d contract.Destination, runID stri
 // remove-key request (maintain --request) takes them away.
 func (r *Runner) recoveryKey(ctx context.Context, req *contract.Request) (string, *contract.Error) {
 	pub := req.RecoveryKey.PublicKey
-	if _, err := keys.ParsePublicKey(pub); err != nil {
+	algorithm, err := keys.Normalize(req.RecoveryKey.Algorithm)
+	if err != nil {
+		return contract.StatusFailed, cerr(contract.ErrPlan, err)
+	}
+	if err := keys.Check(algorithm, pub); err != nil {
 		return contract.StatusFailed, cerr(contract.ErrPlan, err)
 	}
 	password := newRecoveryPassword()
@@ -1073,14 +1077,14 @@ func (r *Runner) recoveryKey(ctx context.Context, req *contract.Request) (string
 		}
 		added[d.ID] = kid
 	}
-	ct, err := keys.Encrypt(pub, password)
+	ct, err := keys.Encrypt(algorithm, pub, password)
 	if err != nil {
 		undo()
 		return contract.StatusFailed, cerr(contract.ErrInternal, err)
 	}
-	data := contract.KeyHandover{Request: req.ID, Ciphertext: ct, Algorithm: keys.Algorithm, KeyIDs: added}
+	data := contract.KeyHandover{Request: req.ID, Ciphertext: ct, Algorithm: algorithm, KeyIDs: added}
 	// The ciphertext waits in handover/ until the control plane has it.
-	if err := r.Store.PutHandover(ctx, req.ID, map[string]any{"version": 1, "request": req.ID, "ciphertext": ct, "algorithm": keys.Algorithm, "key_ids": added, "written_at": r.now()}); err != nil {
+	if err := r.Store.PutHandover(ctx, req.ID, map[string]any{"version": 1, "request": req.ID, "ciphertext": ct, "algorithm": algorithm, "key_ids": added, "written_at": r.now()}); err != nil {
 		r.log().Warn("could not write the handover file", "error", err.Error())
 	}
 	rep := r.report(contract.EventKeyHandover, data)
