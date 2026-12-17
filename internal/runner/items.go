@@ -390,11 +390,20 @@ func (r *Runner) serverlessHost(ctx context.Context, region, externalID string) 
 	return host
 }
 
+// principal is the IAM principal of the job's key: the one the control plane
+// gave, or else what IAM says, which needs a right the key's policy may lack.
+func (r *Runner) principal(ctx context.Context) (string, error) {
+	if r.Env.Principal != "" {
+		return r.Env.Principal, nil
+	}
+	return r.API.Principal(ctx, r.Env.AccessKey)
+}
+
 func (r *Runner) dbConn(ctx context.Context, id, kind, region, externalID, credentials, database, engine string) (db.Conn, error) {
 	c := db.Conn{Engine: engine, Database: database, SSLMode: "require"}
 	switch credentials {
 	case "iam":
-		user, err := r.API.Principal(ctx, r.Env.AccessKey)
+		user, err := r.principal(ctx)
 		if err != nil {
 			return c, fmt.Errorf("finding the IAM principal of the runner's key: %w", err)
 		}
