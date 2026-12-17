@@ -1,0 +1,65 @@
+name: Dependabot merge
+
+# Merges Dependabot's pull requests once every check on them is green (Jasper, 17 December 2026).
+# It runs after each workflow below finishes, and merges only when no check on the pull request's
+# commit is still running or has failed, so a check that finishes later is waited for.
+# Only pull requests that Dependabot opened and that no one else pushed to are merged.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    name: Merge
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Merge the pull request when every check is green
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" \
+            --jq "[.[] | select(.user.login == \"dependabot[bot]\" and .head.sha == \"$SHA\")][0].number // empty")
+          if [ -z "$pr" ]; then
+            echo "No open Dependabot pull request at $SHA."
+            exit 0
+          fi
+
+          others=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/commits?per_page=100" \
+            --jq '[.[] | select(.author.login != "dependabot[bot]")] | length')
+          if [ "$others" != "0" ]; then
+            echo "Someone else pushed to #$pr: left for a person."
+            exit 0
+          fi
+
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.name != "Merge")]')
+          pending=$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")
+          failed=$(jq '[.[] | select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral") | not))] | length' <<< "$runs")
+          if [ "$failed" != "0" ]; then
+            echo "A check failed on #$pr: not merged."
+            exit 0
+          fi
+          if [ "$pending" != "0" ]; then
+            echo "$pending check(s) still running on #$pr: the next one to finish merges."
+            exit 0
+          fi
+
+          # A second run may already have merged it; that is not a failure.
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$pr/merge" -f merge_method=merge -f sha="$SHA" \
+            || gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '.merged' | grep -qx true
