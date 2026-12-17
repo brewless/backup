@@ -33,10 +33,15 @@ type Env struct {
 	// by this id and never lists secrets: a list names no secret, so the
 	// runner's Secret Manager condition refuses it.
 	RunnerKeySecretID string
-	WebhookURL        string
-	WebhookSecret     string
-	Deadline          time.Time
-	JobRunID          string
+	// Principal is the IAM application the job's key belongs to
+	// (BB_PRINCIPAL), the user name for Serverless SQL. The control plane
+	// knows it; looking it up takes IAM rights the key does not have.
+	// Empty: the runner asks IAM, as before.
+	Principal     string
+	WebhookURL    string
+	WebhookSecret string
+	Deadline      time.Time
+	JobRunID      string
 
 	SecretsDir string // /secrets
 	WorkDir    string
@@ -89,6 +94,7 @@ func LoadEnv(getenv func(string) string) (*Env, error) {
 		Region:            getenv("BB_REGION"),
 		ProjectID:         getenv("BB_PROJECT_ID"),
 		RunnerKeySecretID: strings.TrimSpace(getenv("BB_RUNNER_KEY_SECRET_ID")),
+		Principal:         strings.TrimSpace(getenv("BB_PRINCIPAL")),
 		StateBucket:       getenv("BB_STATE_BUCKET"),
 		StateRegion:       getenv("BB_STATE_REGION"),
 		StatePrefix:       getenv("BB_STATE_PREFIX"),
