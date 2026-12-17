@@ -1,0 +1,17 @@
+# Findings accepted for a while, each with why and until when. Remove an
+# entry as soon as its fix is in the base image; the release scan fails on
+# every other Critical finding.
+ignore:
+  # perl-base in debian:trixie-slim. The findings appeared on 17 December
+  # 2026 with no fixed Debian version. The runner runs no perl: perl-base is
+  # in the base image only as Debian's essential package. Accepted by Jasper
+  # on 17 December 2026 for the BB_PRINCIPAL release. Review by 15 January
+  # 2027, or sooner once Debian ships a fixed perl-base.
+  - vulnerability: CVE-2026-151128
+    package:
+      name: perl-base
+    reason: No Debian fix yet; the runner does not run perl. Review by 2027-01-15.
+  - vulnerability: CVE-2026-151129
+    package:
+      name: perl-base
+    reason: No Debian fix yet; the runner does not run perl. Review by 2027-01-15.
