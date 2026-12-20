@@ -1,0 +1,80 @@
+name: Strip Claude attribution
+
+# Jasper never wants Claude attribution in pull requests or comments (December 2026). Cloud
+# sessions add a footer to everything they write on GitHub, which no setting turns off, so this
+# workflow takes it out again right after. Edits made with the workflow's own token start no new
+# run. Run it by hand to clean every existing pull request at once.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  workflow_dispatch:
+
+permissions:
+  pull-requests: write
+  issues: write
+
+jobs:
+  strip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const patterns = [
+              /^\s*_?🤖 ?(Generated with|Addressed by) \[Claude Code\]\([^)]*\)_?\s*$/i,
+              /^\s*_?Generated (by|with) \[Claude Code\]\([^)]*\)_?\s*$/i,
+              /^\s*_Requested by .* · \[project thread\]\(https:\/\/claude\.ai\/[^)]*\)_\s*$/i,
+              /^\s*https:\/\/claude\.ai\/code\/session_\S+\s*$/i,
+              /^\s*(Co-Authored-By: Claude.*|Claude-Session: .*)$/i,
+            ];
+
+            const clean = (body) => {
+              if (!body) return body;
+              const lines = body.split('\n');
+              const kept = lines.filter((line) => !patterns.some((p) => p.test(line)));
+              if (kept.length === lines.length) return body;
+              while (kept.length && ['', '---'].includes(kept[kept.length - 1].trim())) kept.pop();
+              return kept.join('\n').replace(/\n{3,}/g, '\n\n');
+            };
+
+            const { owner, repo } = context.repo;
+            const rest = github.rest;
+
+            const update = async (body, write) => {
+              const cleaned = clean(body);
+              if (cleaned !== body) await write(cleaned);
+            };
+
+            const pr = (p) => update(p.body, (body) => rest.pulls.update({ owner, repo, pull_number: p.number, body }));
+            const comment = (c) => update(c.body, (body) => rest.issues.updateComment({ owner, repo, comment_id: c.id, body }));
+            const reviewComment = (c) => update(c.body, (body) => rest.pulls.updateReviewComment({ owner, repo, comment_id: c.id, body }));
+            const review = (number, r) => update(r.body, (body) => rest.pulls.updateReview({ owner, repo, pull_number: number, review_id: r.id, body }));
+
+            const p = context.payload;
+            switch (context.eventName) {
+              case 'pull_request_target':
+                return pr(p.pull_request);
+              case 'issue_comment':
+                return p.issue.pull_request ? comment(p.comment) : null;
+              case 'pull_request_review':
+                return review(p.pull_request.number, p.review);
+              case 'pull_request_review_comment':
+                return reviewComment(p.comment);
+            }
+
+            for (const p of await github.paginate(rest.pulls.list, { owner, repo, state: 'all', per_page: 100 })) {
+              await pr(p);
+            }
+            for (const c of await github.paginate(rest.issues.listCommentsForRepo, { owner, repo, per_page: 100 })) {
+              await comment(c);
+            }
+            for (const c of await github.paginate(rest.pulls.listReviewCommentsForRepo, { owner, repo, per_page: 100 })) {
+              await reviewComment(c);
+            }
