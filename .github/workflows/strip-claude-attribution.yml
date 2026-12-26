@@ -4,8 +4,12 @@ name: Strip Claude attribution
 # sessions add a footer to everything they write on GitHub, which no setting turns off, so this
 # workflow takes it out again right after. Edits made with the workflow's own token start no new
 # run. Run it by hand to clean every existing pull request at once.
+#
+# pull_request, not pull_request_target: since 2 December 2026 GitHub blocks pull_request_target in
+# public repositories unless an Actions event policy allows it. Pull requests from a branch of the
+# repository itself get a token that can write; forks and Dependabot get none and are skipped.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened]
   issue_comment:
     types: [created, edited]
@@ -21,6 +25,9 @@ permissions:
 
 jobs:
   strip:
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -59,7 +66,7 @@ jobs:
 
             const p = context.payload;
             switch (context.eventName) {
-              case 'pull_request_target':
+              case 'pull_request':
                 return pr(p.pull_request);
               case 'issue_comment':
                 return p.issue.pull_request ? comment(p.comment) : null;
